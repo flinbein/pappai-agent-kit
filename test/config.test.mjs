@@ -1,0 +1,63 @@
+import assert from 'node:assert/strict';
+import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import test from 'node:test';
+import { ConfigStore, parseSize, sessionSettings, validateConfig } from '../src/config.mjs';
+
+const at = path => ({code: 'invalid_config', data: {path}});
+const rejects = (value, path) => assert.throws(() => validateConfig(value), at(path));
+
+test('an empty configuration gets its defaults', () => {
+  assert.deepEqual(validateConfig({}), {mcp: [], pappai: true, defaults: {strict: false, project: {instructions: true, skills: true}, skills: []}});
+});
+
+test('MAIN and a profile are told apart by the account', () => {
+  assert.deepEqual(validateConfig({account: 'self', limits: {maxSessionSize: '50MB'}}).limits, {maxSessionSize: '50MB', maxActiveTurns: 4});
+  assert.deepEqual(validateConfig({account: {lease: 'L'}}).account, {lease: 'L'});
+  rejects({account: {lease: 'L'}, limits: {maxActiveTurns: 1}}, '/limits');
+  rejects({account: 'other'}, '/account');
+});
+
+test('wrong fields are named', () => {
+  rejects({colour: 1}, '/colour');
+  rejects({defaults: {cwd: 'repo'}}, '/defaults/cwd');
+  rejects({defaults: {skills: ['/a', 'b']}}, '/defaults/skills/1');
+  rejects({defaults: {project: {hooks: true}}}, '/defaults/project/hooks');
+  rejects({defaults: {project: {skills: 'yes'}}}, '/defaults/project/skills');
+  rejects({mcp: [{node: 'A'}, {node: 'A'}]}, '/mcp/1/node');
+  rejects({mcp: [{node: 'A', tools: {allow: 'x'}}]}, '/mcp/0/tools/allow');
+  rejects({limits: {maxSessionSize: '5 apples'}}, '/limits/maxSessionSize');
+  rejects({limits: {maxActiveTurns: 0}}, '/limits/maxActiveTurns');
+});
+
+test('settings of a session go over the defaults field by field', () => {
+  const {defaults} = validateConfig({defaults: {model: 'm', instructions: 'Be brief.', cwd: '/w', skills: ['/s']}});
+  assert.deepEqual(sessionSettings(defaults, {project: {skills: false}, effort: 'high', instructions: 'Speak French.'}),
+    {model: 'm', effort: 'high', cwd: '/w', strict: false, skills: ['/s'], project: {instructions: true, skills: false}, instructions: 'Be brief.\n\nSpeak French.'});
+  assert.throws(() => sessionSettings(defaults, {cwd: 'x'}), {code: 'invalid_input', data: {path: '/settings/cwd'}});
+});
+
+test('sizes are read in decimal units', () => {
+  assert.deepEqual([parseSize('200MB'), parseSize('1.5 GB'), parseSize(1000), parseSize('10KB'), parseSize('x')], [2e8, 1.5e9, 1000, 1e4, null]);
+});
+
+test('the store keeps versions, refuses a stale one and survives a restart', async () => {
+  const file = join(mkdtempSync(join(tmpdir(), 'kit-config-')), 'deep', 'config.json');
+  const store = new ConfigStore(file), seen = [];
+  store.onChange(c => seen.push(c.account));
+  assert.deepEqual(store.get(), {config: validateConfig({}), version: 0});
+  assert.deepEqual(await store.set({config: {account: 'self'}, baseVersion: 0}), {version: 1});
+  await assert.rejects(store.set({config: {}, baseVersion: 0}), {code: 'version_conflict', data: {version: 1}});
+  const both = await Promise.allSettled([store.set({config: {account: {lease: 'A'}}, baseVersion: 1}), store.set({config: {account: {lease: 'B'}}, baseVersion: 1})]);
+  assert.deepEqual(both.map(r => r.status), ['fulfilled', 'rejected']);
+  assert.deepEqual(new ConfigStore(file).get(), store.get());
+  assert.deepEqual(seen, ['self', {lease: 'A'}]);
+  assert.equal(JSON.parse(readFileSync(file, 'utf8')).version, 2);
+});
+
+test('a damaged file stops the APP instead of losing the configuration', () => {
+  const file = join(mkdtempSync(join(tmpdir(), 'kit-config-')), 'config.json');
+  writeFileSync(file, '{"version": 1');
+  assert.throws(() => new ConfigStore(file), /config\.json is damaged/);
+});

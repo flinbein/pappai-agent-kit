@@ -1,0 +1,113 @@
+// The contract of an agent APP: agent.* for its users, account.* for the profiles that use its account.
+const string = {type: 'string'}, integer = {type: 'integer'}, boolean = {type: 'boolean'};
+const strings = {type: 'array', items: string};
+const describe = (schema, description) => ({...schema, description});
+const object = (properties = {}, required = []) => ({type: 'object', additionalProperties: false, ...(required.length ? {required} : {}), properties});
+const open = (properties = {}) => ({type: 'object', properties});
+
+const session = describe(string, 'The ID of the session.');
+const tools = object({readOnly: boolean, allow: strings, deny: strings});
+const mcp = describe({type: 'array', items: object({node: describe(string, 'The APP that holds the MCP connection.'), tools}, ['node'])}, 'The MCP connections of the agent.');
+const settingFields = {
+  model: string, effort: string,
+  instructions: describe(string, 'Added to the instructions of the APP.'),
+  cwd: describe(string, 'The working directory of the agent: an absolute path that the lease of the session opens.'),
+  project: describe(object({instructions: boolean, skills: boolean}), 'Whether to load AGENTS.md (CLAUDE.md where it is missing) and the skills in .agents/skills and .claude/skills, from the root of the repository down to cwd. Both by default.'),
+  skills: describe(strings, 'More directories with skills, absolute paths that the lease of the session opens.'),
+};
+const settings = object(settingFields);
+const strict = describe(boolean, 'Fail when an MCP connection is not available, instead of starting without it.');
+const input = describe(string, 'The message. May come on stdin instead.');
+const lease = describe(string, 'The ID of a lasting lease that you gave this APP: the agent works with its files, processes and rights. Needs delegate of at least 1.');
+const config = object({
+  account: describe({anyOf: [{const: 'self'}, object({lease: string}, ['lease'])]}, '"self" signs in here; {"lease": "LEASE_ID"} uses the account of another APP.'),
+  mcp, pappai: describe(boolean, 'Give the agent the pappai tools, with the rights of its lease.'),
+  defaults: object({...settingFields, strict}),
+  limits: describe(object({maxSessionSize: {type: ['string', 'integer']}, maxActiveTurns: integer}), 'Only with the account "self".'),
+});
+
+const STREAM_IN = {stdin: 'optional'}, STREAM_OUT = {stdout: 'optional'};
+// [input, required, extra fields of the method, what a twin for profiles also takes]
+const SESSION = {
+  create: ['Create a session that works through a lease.', {lease, title: string, settings, strict}, ['lease'], {}, 'start'],
+  list: ['List the sessions, the last used first.', {cursor: string, limit: {type: 'integer', minimum: 1, maximum: 100}, search: string}, [], {readOnly: true}],
+  get: ['Read the state of a session: its turn, settings, lease and size.', {session}, ['session'], {readOnly: true}],
+  history: ['Read the messages and actions of a session in pages.', {session, from: describe(string, '"start", "end" (default) or a cursor from an earlier page.'),
+    direction: describe({enum: ['forward', 'backward']}, 'Backward by default from "end", else forward.'), limit: {type: 'integer', minimum: 1, maximum: 200}}, ['session'], {readOnly: true}],
+  send: ['Send a message: it joins the running turn or starts a new one.', {session, input, turn: describe(string, '"new" only starts a turn, a turn ID only joins that turn; without it, whichever is possible.')}, ['session'], {streams: STREAM_IN}, 'start'],
+  run: ['Send a message and wait for the result of the turn.', {session, input, turn: string, timeoutMs: describe({type: 'integer', minimum: 1}, 'After it the method answers `working` and the turn goes on.')}, ['session'], {streams: STREAM_IN, timeoutMs: null}, 'start'],
+  interrupt: ['Interrupt the running turn.', {session}, ['session'], {}],
+  'turn.get': ['Read the state and the result of a turn.', {session, turn: string}, ['session', 'turn'], {readOnly: true}],
+  rename: ['Change the title of a session.', {session, title: string}, ['session', 'title'], {}],
+  'settings.set': ['Change the model or the effort from the next turn on.', {session, settings: object({model: string, effort: string})}, ['session', 'settings'], {}],
+  fork: ['Copy a session with its lease, up to a turn or whole.', {session, turn: string, title: string, settings}, ['session'], {}, 'start'],
+  handoff: ['Write a summary that a new session can start from.', {session}, ['session'], {streams: STREAM_OUT, timeoutMs: null}, 'start'],
+  delete: ['Delete a session with its history.', {session}, ['session'], {}],
+};
+const EXECUTE = ['Run one task in a session of its own that is deleted afterwards.', {input, lease: describe(string, 'As in `agent.session.create`; without it the agent has no files, network or rights.'), settings,
+  resultSchema: describe({type: 'object'}, 'A JSON Schema for the result.')}, [], {streams: {...STREAM_IN, ...STREAM_OUT}, timeoutMs: null}, 'start'];
+
+const TURN = {session: string, turn: string, state: {enum: ['working', 'ended']}, status: {enum: ['completed', 'interrupted', 'failed']}, error: string};
+const EVENTS = {
+  'session.changed': ['The history of a session changed.', {session: string}],
+  'session.turn': ['A turn started or ended.', TURN],
+  'session.turn.output': ['The result of a turn that ended.', {session: string, turn: string, status: string, output: {}, error: string}],
+  'sessions.changed': ['A session was created, updated or deleted.', {session: string, change: {enum: ['created', 'updated', 'deleted']}}],
+};
+
+const doc = title => `This APP runs ${title} sessions for people and other APPs. The agent never has more rights than the lease of its session.
+
+## Work with sessions
+
+1. Create a lasting lease for this APP with \`$.new.lease\`: \`{"name": "session", "to": ["THIS_APP"], "delegate": 1, "exec": true, "files": …, "rpc": …}\`. You need the permission \`{"node": "THIS_APP", "lease": true}\`.
+2. \`agent.session.create({"lease": "LEASE_ID"})\` returns \`{session}\`. The lease stays with the session: closing it deletes the session, suspending it stops the turns.
+3. \`agent.session.send({session, input})\` starts a turn or joins the running one. \`agent.session.run\` also waits for the result; \`agent.session.turn.output\` reports it.
+
+For a single answer use \`agent.execute\`.
+
+**Whoever may call the sessions of this APP can use the rights of every lease in them,** because a message to a session is carried out with its lease. Give different callers different profiles.
+
+## Account
+
+With \`"account": "self"\` this APP signs in and holds the sessions. With \`"account": {"lease": "LEASE_ID"}\` it is a profile: it has MCP connections, defaults and callers of its own and uses the account of another APP, the main one. For a profile the owner of the main APP creates the lease with \`$.new.lease\` on \`MAIN_APP/+\`: \`{"name": "profile", "to": ["PROFILE_APP"], "rpc": [{"node": "MAIN_APP", "methods": "account.**", "events": ["agent.status.changed", "account.**"]}]}\`.
+
+| Who | Needs the permission |
+| --- | --- |
+| The main APP | \`{"network": true}\`, \`{"node": ".", "events": ["agent.status.changed", "account.**"]}\` and \`{"node": "PROFILE_APP", "lease": true}\` for each profile |
+| A profile | \`{"node": "MAIN_APP", "lease": true}\` |
+| An APP with \`mcp\` in its configuration | \`{"node": "MCP_APP", "methods": "mcp.use"}\` for each connection. The lease of a session does not need it |
+
+\`agent.status\` names what is missing.`;
+
+/**
+ * The features that every agent APP declares; the APP adds its sign-in.
+ * @param {{title: string, handler?: string}} options title: the name of the agent for people
+ */
+export function agentFeatures({title, handler = 'main'}) {
+  const method = ([description, properties, required, extra], change = x => x) =>
+    ({type: 'method', handler, description, ...extra, schema: {input: change(object(properties, required))}});
+  // The profile adds its own lease with the MCP connections, which the main APP cannot give itself.
+  const twin = entry => method(entry, schema => {
+    const {lease: own, strict: _, ...properties} = schema.properties;
+    return object({...properties, ...(own ? {userLease: string, strict} : {}), ...(entry[4] ? {mcpLease: string, mcp, pappai: boolean} : {})},
+      (schema.required ?? []).map(n => n === 'lease' ? 'userLease' : n));
+  });
+  const event = ([description, properties]) => ({type: 'event', description, schema: {data: open(properties)}});
+  const features = {
+    agent: {type: 'document', description: `How to use ${title} sessions, and the permissions they need.`, doc: doc(title)},
+    'agent.status': method(['Read the state of the account, the MCP connections and the configuration.', {}, [], {readOnly: true}]),
+    'agent.config.get': method(['Read the configuration.', {}, [], {readOnly: true}]),
+    'agent.config.set': method(['Replace the configuration; answers with warnings about missing permissions.', {config, baseVersion: {type: 'integer', minimum: 0}, strict: describe(boolean, 'Refuse a configuration that would give warnings.')}, ['config'], {}]),
+    'agent.execute': method(EXECUTE),
+    'agent.status.changed': event(['The account, the configuration or an MCP connection changed.', {status: open()}]),
+    account: {type: 'document', description: 'For profiles only: the account of this APP, used through a lease.', doc: 'Profiles call these methods through the lease that the owner of this APP gave them. Everybody else uses `agent.*`.'},
+    'account.status': method(['Read the state of the account.', {}, [], {readOnly: true}]),
+    'account.execute': twin(EXECUTE),
+  };
+  for (const [name, entry] of Object.entries(SESSION)) {
+    features[`agent.session.${name}`] = method(entry);
+    features[`account.session.${name}`] = twin(entry);
+  }
+  for (const [name, entry] of Object.entries(EVENTS)) for (const space of ['agent', 'account']) features[`${space}.${name}`] = event(entry);
+  return features;
+}

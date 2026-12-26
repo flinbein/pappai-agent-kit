@@ -1,0 +1,37 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { agentFeatures } from '../src/contract.mjs';
+
+const features = agentFeatures({provider: 'codex', title: 'Codex'});
+const READS = ['agent.status', 'agent.config.get', 'agent.session.list', 'agent.session.get', 'agent.session.history', 'agent.session.turn.get'];
+
+test('methods that read are marked, the others are not', () => {
+  const marked = Object.keys(features).filter(n => n.startsWith('agent.') && features[n].readOnly);
+  assert.deepEqual(marked.sort(), [...READS].sort());
+});
+
+test('every session method has its twin for profiles', () => {
+  for (const name of Object.keys(features).filter(n => n.startsWith('agent.session.') || n === 'agent.sessions.changed')) assert.ok(features[name.replace('agent.', 'account.')], name);
+  assert.equal(features['account.execute'].type, 'method');
+  assert.equal(features['account.session.history'].readOnly, true);
+});
+
+test('a session lease is an ordinary field, never a lease for the call', () => {
+  for (const [name, f] of Object.entries(features)) assert.equal(f.lease, undefined, name);
+  assert.deepEqual(features['agent.session.create'].schema.input.required, ['lease']);
+  const twin = features['account.session.create'].schema.input;
+  assert.deepEqual([twin.required, twin.properties.lease], [['userLease'], undefined]);
+  for (const n of ['create', 'send', 'run', 'fork']) assert.ok(features[`account.session.${n}`].schema.input.properties.mcpLease, n);
+});
+
+test('nothing promises what this version does not do', () => {
+  const text = JSON.stringify(features);
+  for (const n of ['agent.setup', 'agent.terminal', 'agent.console', 'continueAs', 'imagegen']) assert.ok(!text.includes(n), n);
+});
+
+test('schemas are closed, every feature is described in one line', () => {
+  for (const [name, f] of Object.entries(features)) {
+    assert.ok(f.description && !f.description.includes('\n'), name);
+    if (f.type === 'method') assert.equal(f.schema.input.additionalProperties, false, name);
+  }
+});
