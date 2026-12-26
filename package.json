@@ -16,6 +16,7 @@
     "./config": "./src/config.mjs",
     "./contract": "./src/contract.mjs",
     "./sessions": "./src/sessions.mjs",
+    "./project": "./src/project.mjs",
     "./access": "./src/access.mjs"
   },
   "bin": {"pappai-mcp-bridge": "bin/pappai-mcp-bridge.mjs"},
