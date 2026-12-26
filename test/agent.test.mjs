@@ -65,7 +65,7 @@ function backend(name) {
       interrupt: async row => { log.push(['interrupt', row.session]); }, delete: async row => { index.remove(row.session); }, rename: async (row, t) => { log.push(['rename', t]); }, set: async () => {}, fork: async (row, x) => { log.push(['fork', x]); return {session: 'F'}; },
       handoff: async () => 'SUMMARY', execute: async x => { log.push(['execute', x]); return {output: `did ${x.input}`}; }, leaseClosed: async l => { log.push(['closed', l]); }, leaseSuspended: async l => { log.push(['suspended', l]); },
     },
-    async stop() { this.stopped++; index.close(); }};
+    async stop({finish = false} = {}) { this.stopped++; this.finished = finish; index.close(); }};
 }
 
 async function app(t, w, id, config) {
@@ -199,7 +199,7 @@ test('a missing permission is named where it is needed', async t => {
   w.denied.add('lease MAIN'); w.denied.add('call GH');
   await assert.rejects(profile.call('agent.session.create', {lease: 'S'}), {code: 'permission_denied', message: /\{"node":"MAIN","lease":true\}/});
   const {mcp} = await profile.call('agent.status');
-  assert.deepEqual(mcp, [{node: 'GH', state: 'permission_denied', hint: 'Give this APP the permission {"node":"GH","methods":"mcp.use"}'}]);
+  assert.deepEqual(mcp, [{node: 'GH', state: 'permission_denied', hint: 'This APP, and every team above it that limits permissions, needs {"node":"GH","methods":"mcp.use"}'}]);
   const {warnings, version} = await profile.call('agent.config.set', {config: {account: {lease: 'P1'}, mcp: [{node: 'GH'}]}});
   assert.deepEqual([version, warnings.map(x => [x.field, x.code])], [2, [['/account', 'permission_denied'], ['/mcp/0', 'permission_denied']]]);
   await assert.rejects(profile.call('agent.config.set', {config: {account: {lease: 'NONE'}}, strict: true}), {code: 'invalid_config', data: {warnings: [{field: '/account', code: 'lease_missing', hint: 'The lease does not exist or was not given to this APP'}]}});
@@ -219,9 +219,16 @@ test('the account changes with the configuration', async t => {
   assert.equal(profile.local[0].log.length, 1);
   assert.ok(profile.events('agent.status.changed').length > 0);
   await profile.call('agent.config.set', {config: {account: {lease: 'P1'}}});
-  assert.equal(profile.local[0].stopped, 1);
+  assert.deepEqual([profile.local[0].stopped, profile.local[0].finished], [1, true]);
   assert.equal((await profile.call('agent.status')).account.mode, 'lease');
   void main;
+});
+
+test('a sign-in keeps the limits', async t => {
+  const a = await app(t, workspace(), 'A', {limits: {maxActiveTurns: 1}});
+  await a.agent.signIn(async () => ({}));
+  await a.agent.signedIn();
+  assert.deepEqual([a.store.get().config.account, a.store.get().config.limits.maxActiveTurns], ['self', 1]);
 });
 
 test('news of leases reach the sessions and the status', async t => {

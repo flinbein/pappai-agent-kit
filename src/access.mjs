@@ -10,6 +10,8 @@ import { MethodError } from './runtime.mjs';
 export async function checkAccount(runtime, {call, userLease, mcpLease, self}) {
   if (!call.lease) throw new MethodError('permission_denied', 'These methods work only through the lease of a profile');
   const refused = () => new MethodError('permission_denied', 'The lease is not available');
+  // An agent in a session of the main APP acts through a lease that the main APP holds, as it holds the leases of everybody.
+  if (call.holder === self) throw new MethodError('permission_denied', 'These methods work only through the lease of a profile');
   const read = async id => {
     try {
       const [node, data] = await Promise.all([runtime.call(id, '$.node.get'), runtime.call(id, '$.lease.get')]);
@@ -30,6 +32,8 @@ export async function checkAccount(runtime, {call, userLease, mcpLease, self}) {
 export const mcpRules = mcp => mcp.map(({node, tools}) =>
   ({node, methods: tools ? {'mcp.use': {properties: {tools: {const: tools}}, required: ['tools']}} : 'mcp.use'}));
 
+const GONE = new Set(['pappai.not_found', 'pappai.lease_revoked']);
+
 /** The lease of an APP for the MCP connections of its configuration. It ends when the APP stops. */
 export class McpLease {
   #runtime; #self; #current = null; #queue = Promise.resolve();
@@ -42,8 +46,10 @@ export class McpLease {
       if (this.#current && this.#current.main !== main) {
         const {id} = this.#current;
         this.#current = null;
-        await this.#runtime.call(id, '$.node.delete', {});
+        await this.#runtime.call(id, '$.node.delete', {}).catch(e => { if (!GONE.has(e.code)) throw e; });
       }
+      // Somebody may have closed it.
+      if (this.#current) await this.#runtime.call(this.#current.id, '$.lease.get').catch(e => { if (!GONE.has(e.code)) throw e; this.#current = null; });
       if (!rules.length && !this.#current) return null;
       if (!this.#current) {
         const {id} = await this.#runtime.call(`${this.#self}/+`, '$.new.lease', {name: 'mcp', to: [main], rpc: rules, delegate: false, bind: 'app'});

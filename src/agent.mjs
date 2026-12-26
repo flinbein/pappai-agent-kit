@@ -14,7 +14,7 @@ const LOADS = new Set(['session.create', 'session.send', 'session.run', 'session
 const LONG = new Set(['session.run', 'session.handoff', 'execute']);
 const NEUTRAL = {project: {instructions: true, skills: true}, skills: []};
 const HINTS = {lease_missing: 'The lease does not exist or was not given to this APP', lease_suspended: 'The lease is suspended', main_unreachable: 'The main APP is stopped or does not answer'};
-const permission = rule => `Give this APP the permission ${JSON.stringify(rule)}`;
+const permission = rule => `This APP, and every team above it that limits permissions, needs ${JSON.stringify(rule)}`;
 
 export async function connectLease(lease, onMessage, socketPath = '/run/pappai/rpc.sock') {
   const peer = createPeer(connect(socketPath), onMessage);
@@ -47,7 +47,7 @@ async function answerText(output, {call, stdout}) {
  * @param {import('./config.mjs').ConfigStore} options.config
  * @param {{name: string, title: string, version: string}} options.provider
  * @param {(publish: (owner: string | null, name: string, data: object) => void, limits: () => {maxSessionSize: number, maxActiveTurns: number}) => Promise<object>} options.startBackend
- *   gives {status(), index, reads: {list, get, history, turn}, sessions, stop()}
+ *   gives {status(), index, reads: {list, get, history, turn}, sessions, stop({finish})}; finish: the turns end now, because this APP goes on without the account
  */
 export function createAgent({runtime, self, config, provider, startBackend, connectLease: open = connectLease, delays = [250, 1000, 5000, 15000], log = m => console.error(m)}) {
   const mcpLease = new McpLease(runtime, self);
@@ -62,7 +62,7 @@ export function createAgent({runtime, self, config, provider, startBackend, conn
   const publish = (event, data, options) => runtime.publish(event, data, options).catch(e => { if (!refused) log(`${event} was not published: ${e.code}`); refused = true; });
   const publishFor = (owner, name, data) => owner === null ? publish(`agent.${name}`, data) : publish(`account.${name}`, data, {to: owner});
   const local = () => backend ??= startBackend(publishFor, limits).catch(e => { backend = null; throw e; });
-  const stopLocal = async () => { const old = backend; backend = null; if (old) await (await old).stop(); };
+  const stopLocal = async () => { const old = backend; backend = null; if (old) await (await old).stop({finish: !stopped}); };
 
   // ---- The account of another APP
 
@@ -273,7 +273,7 @@ export function createAgent({runtime, self, config, provider, startBackend, conn
       return mode() === 'lease' ? {...result, warnings: ['After the sign-in this APP uses its own account. The sessions made so far stay with the main APP and are no longer seen here.']} : result;
     },
     async signedIn() {
-      if (mode() !== 'self') { await config.set({config: ({limits: _, ...c}) => ({...c, account: 'self'})}); await apply(); }
+      if (mode() !== 'self') { await config.set({config: c => ({...c, account: 'self'})}); await apply(); }
       await statusChanged();
     },
     onEvent({name, data}) {

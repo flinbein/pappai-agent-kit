@@ -26,13 +26,18 @@ test('any other lease is refused the same way', async () => {
     await assert.rejects(check(input), {code: 'permission_denied', message: 'The lease is not available'}, JSON.stringify(input));
 });
 
+test('an agent in a session of the main APP is no profile, though the main APP holds every lease', async () => {
+  await assert.rejects(check({userLease: 'USER'}, {from: 'CALLER', lease: 'UNSHARED', holder: 'MAIN'}), {code: 'permission_denied'});
+  await assert.rejects(check({}, {from: 'CALLER', lease: 'UNSHARED', holder: 'MAIN'}), {code: 'permission_denied'});
+});
+
 test('account methods work only through the lease of a profile', async () => {
   await assert.rejects(check({userLease: 'USER'}, {from: 'CALLER', lease: null, holder: null}), {code: 'permission_denied', message: /lease of a profile/});
 });
 
 test('the MCP lease carries the filters and follows the configuration', async () => {
   const calls = [];
-  const lease = new McpLease({call: async (...a) => { calls.push(a); return {id: `L${calls.length}`}; }}, 'ME');
+  const lease = new McpLease({call: async (...a) => { if (a[1] === '$.lease.get') return {}; calls.push(a); return {id: `L${calls.length}`}; }}, 'ME');
   assert.equal(await lease.ensure({main: 'MAIN', mcp: []}), null);
   assert.equal(calls.length, 0);
   const mcp = [{node: 'GH', tools: {allow: ['get_*']}}, {node: 'WIKI'}];
@@ -50,4 +55,15 @@ test('a lease that could not be made is tried again', async () => {
   const lease = new McpLease({call: async () => { if (!n++) throw new OperationError({code: 'pappai.permission_denied'}); return {id: 'L'}; }}, 'ME');
   await assert.rejects(lease.ensure({main: 'MAIN', mcp: [{node: 'A'}]}), {code: 'pappai.permission_denied'});
   assert.equal(await lease.ensure({main: 'MAIN', mcp: [{node: 'A'}]}), 'L');
+});
+
+test('a lease that somebody closed is made again', async () => {
+  let n = 0, gone = false;
+  const lease = new McpLease({call: async (_, method) => { if (method === '$.new.lease') { gone = false; return {id: `L${++n}`}; } if (gone) throw new OperationError({code: 'pappai.not_found'}); return {}; }}, 'ME');
+  const ensure = () => lease.ensure({main: 'MAIN', mcp: [{node: 'A'}]});
+  assert.deepEqual([await ensure(), await ensure()], ['L1', 'L1']);
+  gone = true;
+  assert.deepEqual([await ensure(), await ensure()], ['L2', 'L2']);
+  gone = true;
+  assert.equal(await lease.ensure({main: 'MAIN2', mcp: [{node: 'A'}]}), 'L3');
 });
