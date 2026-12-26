@@ -28,3 +28,27 @@ await runtime.closed;
 - A `MethodError` reaches the caller with its code, message and data. The caller learns only `internal` about any other error, so that no message leaks a secret; `onError(error, method)` gets the error itself.
 - `runtime.call(node, method, input, options)`, `me`, `publish` and `setSecret` act as the APP.
 - `connectApp()` gives the same `call` to a process that is not the persistent handler, such as a terminal method.
+
+## Leases named by ID
+
+A method that takes the ID of a lasting lease must check that the lease is its caller's. Otherwise anybody could name a lease that someone else gave to the APP.
+
+```js
+import { checkLease } from '@flinbein/pappai-agent-kit/lease';
+
+await checkLease(runtime, {lease: input.lease, call, self: appId, delegate: true});
+```
+
+It requires that the caller is the lessor and the APP a holder. Any other lease, one that does not exist included, fails with `permission_denied`. A suspended one fails with `lease_suspended`, and with `delegate: true` one that may not be passed on fails with `lease_delegate`.
+
+## MCP bridge
+
+Agents start MCP servers over stdio and do not restart one that went away. `pappai-mcp-bridge` is such a server over a streaming method of an APP, `mcp.use` of [pappai-app-mcp](https://github.com/flinbein/pappai-app-mcp) by default:
+
+```sh
+pappai-mcp-bridge --node MCP_APP --lease LEASE --tools '{"allow": ["search_*"]}'
+```
+
+When the connection closes, the bridge opens another one with growing delays and repeats `initialize`. Requests in flight fail and are never sent again, because the server may have carried them out. Requests that arrive meanwhile wait up to 30 seconds. A refusal that cannot pass, such as a missing permission or a revoked lease, ends the bridge with status 1. Its log goes to stderr.
+
+`createBridge` and `pappaiCall` from `@flinbein/pappai-agent-kit/bridge` do the same inside a process.
