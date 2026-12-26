@@ -16,7 +16,9 @@ test('a row survives a restart with its settings', t => {
   first.close();
   const again = new SessionIndex(file);
   t.after(() => again.close());
-  assert.deepEqual(again.get('s'), {session: 's', owner: 'P1', lease: 'L', mcpLease: 'M', settings: {model: 'n'}});
+  const {createdAt, updatedAt, ...row} = again.get('s');
+  assert.deepEqual(row, {session: 's', owner: 'P1', lease: 'L', mcpLease: 'M', settings: {model: 'n'}, title: null, preview: null, turn: null, state: {}});
+  assert.ok(createdAt === updatedAt && Date.now() - createdAt < 5000);
   assert.equal(again.get('other'), null);
   assert.throws(() => again.update('s', {colour: 1}), /colour/);
 });
@@ -37,6 +39,33 @@ test('a profile sees its own sessions; a foreign one looks like a missing one', 
   for (const s of ['foreign', 'direct', 'none']) assert.throws(() => visible(i.get(s), through), {code: 'agent.session_not_found', message: 'No such session'});
   for (const s of ['mine', 'foreign', 'direct']) assert.equal(visible(i.get(s), direct).session, s);
   assert.throws(() => visible(i.get('none'), direct), {code: 'agent.session_not_found'});
+});
+
+test('the list is paged by the last use, and a search looks at titles and messages', t => {
+  const i = index(t);
+  for (let n = 1; n <= 5; n++) i.add({session: `s${n}`, owner: n === 5 ? 'P2' : 'P1', lease: 'L', title: n === 2 ? 'Fix 100% of_it' : null, updatedAt: n === 3 ? 20 : n * 10});
+  const ids = page => page.rows.map(r => r.session);
+  assert.deepEqual(ids(i.list({})), ['s5', 's4', 's3', 's2', 's1']);
+  const first = i.list({owner: 'P1', limit: 2});
+  assert.deepEqual(ids(first), ['s4', 's3']);
+  // Two sessions of the same moment are on different pages, and a new one does not shift the next page.
+  i.add({session: 's6', owner: 'P1', lease: 'L', updatedAt: 99});
+  const second = i.list({owner: 'P1', limit: 2, cursor: first.cursor});
+  assert.deepEqual([ids(second), second.cursor], [['s2', 's1'], undefined]);
+  i.update('s1', {preview: 'Where is ПАПКА?'});
+  assert.deepEqual(['100%', 'f_i', 'x_x', '%', 'папка'].map(search => ids(i.list({search}))), [['s2'], ['s2'], [], ['s2'], ['s1']]);
+  for (const cursor of ['x', '', Buffer.from('[1]').toString('base64url'), Buffer.from('{}').toString('base64url')]) assert.throws(() => i.list({cursor}), {code: 'agent.invalid_cursor'});
+});
+
+test('turns that a restart cut are remembered', t => {
+  const i = index(t);
+  i.add({session: 'a', lease: 'L'}); i.add({session: 'b', lease: 'L'});
+  i.update('a', {turn: 'T1'});
+  assert.deepEqual(i.working().map(r => [r.session, r.turn]), [['a', 'T1']]);
+  i.cut('a');
+  assert.deepEqual([i.working(), i.get('a').turn, i.wasCut('a', 'T1'), i.wasCut('a', 'T2'), i.wasCut('b', 'T1')], [[], null, true, false, false]);
+  i.remove('a');
+  assert.equal(i.wasCut('a', 'T1'), false);
 });
 
 test('the sweep removes sessions of deleted leases and nothing else', async t => {
