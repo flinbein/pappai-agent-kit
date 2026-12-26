@@ -127,7 +127,11 @@ export function createBridge({input, output, connect, log = () => {}, delays = [
 
 /** connect() for createBridge: one `pappai call` of a method with stdin and stdout. */
 export function pappaiCall({lease, node, method = 'mcp.use', input = {}, command = 'pappai', prefix = []}) {
-  const args = [...prefix, ...(lease ? ['--as', lease] : []), 'call', node, method, JSON.stringify(input), '--stdin', '--stdout'];
+  return spawnMcp(command, [...prefix, ...(lease ? ['--as', lease] : []), 'call', node, method, JSON.stringify(input), '--stdin', '--stdout']);
+}
+
+/** connect() for createBridge: any program that speaks MCP on stdio and reports a failure as JSON on stderr, as pappai does. */
+export function spawnMcp(command, args) {
   return () => {
     const child = spawn(command, args, {stdio: ['pipe', 'pipe', 'pipe']});
     let errors = '';
