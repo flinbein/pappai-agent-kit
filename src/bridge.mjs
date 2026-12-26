@@ -126,19 +126,18 @@ export function createBridge({input, output, connect, log = () => {}, delays = [
 }
 
 /** connect() for createBridge: one `pappai call` of a method with stdin and stdout. */
-export function pappaiCall({lease, node, method = 'mcp.use', input = {}, command = 'pappai'}) {
-  const args = [...(lease ? ['--as', lease] : []), 'call', node, method, JSON.stringify(input), '--stdin', '--stdout'];
+export function pappaiCall({lease, node, method = 'mcp.use', input = {}, command = 'pappai', prefix = []}) {
+  const args = [...prefix, ...(lease ? ['--as', lease] : []), 'call', node, method, JSON.stringify(input), '--stdin', '--stdout'];
   return () => {
     const child = spawn(command, args, {stdio: ['pipe', 'pipe', 'pipe']});
     let errors = '';
     child.stderr.on('data', d => { errors = (errors + d).slice(-8192); });
     const closed = new Promise(resolve => {
       child.on('error', e => resolve({error: {code: 'spawn_failed', message: e.message}}));
-      child.on('close', () => {
-        const last = errors.trim().split('\n').at(-1);
-        let error;
-        try { error = JSON.parse(last); } catch { if (last) error = {code: 'failed', message: last}; }
-        resolve(error?.code ? {error} : {});
+      child.on('close', code => {
+        const lines = errors.trim().split('\n');
+        const error = lines.map(l => { try { return JSON.parse(l); } catch { return null; } }).findLast(v => typeof v?.code === 'string');
+        resolve(error ? {error} : code ? {error: {code: 'failed', message: lines.at(-1) || `pappai exited with status ${code}`}} : {});
       });
     });
     return {stdin: child.stdin, stdout: child.stdout, closed, kill: () => child.kill()};
