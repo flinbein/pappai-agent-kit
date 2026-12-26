@@ -81,7 +81,10 @@ export function createRuntime({methods, onEvent = () => {}, onError = (e, method
     const socket = connect(socketPath, () => { socket.write(JSON.stringify({stream: {call, channel: name}}) + '\n'); resolve(socket); });
     socket.once('error', reject);
     socket.on('error', () => {});
-    signal.addEventListener('abort', () => socket.destroy(), {once: true});
+    // A socket destroyed before it is connected reports nothing.
+    const cancel = () => { socket.destroy(); reject(signal.reason); };
+    signal.addEventListener('abort', cancel, {once: true});
+    if (signal.aborted) cancel();
   });
 
   const run = async ({id, method, params}) => {

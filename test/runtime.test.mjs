@@ -104,3 +104,12 @@ test('only a line feed ends a message, and split UTF-8 survives', async t => {
   c.call('1', 'x.echo', {text});
   assert.deepEqual((await c.reply('1')).result, {text});
 });
+
+test('a call cancelled while its stream connects does not wait for it', async t => {
+  let stream;
+  const {c} = await start(t, {'x.cat': async (_, ctx) => { stream = ctx.stdin().then(() => 'open', e => e.name); await stream; }});
+  // Both in one chunk: the cancellation comes before the socket is connected.
+  c.channel.push([{id: '9', method: 'x.cat', params: {input: {}, call: {id: '9'}}}, {method: '$.cancel', params: {id: '9'}}].map(m => JSON.stringify(m) + '\n').join(''));
+  await settle();
+  assert.equal(await Promise.race([stream, new Promise(r => setTimeout(r, 1000, 'stuck'))]), 'AbortError');
+});
