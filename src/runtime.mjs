@@ -120,8 +120,11 @@ export function createRuntime({methods, onEvent = () => {}, onError = (e, method
     /** Calls a method of a node as this APP. */
     call: (node, method, input = {}, options = {}) => peer.request('call', {node, method, input, ...options}),
     me: () => peer.request('me'),
-    /** Whether this APP may do something: {type: 'call', node, method}, {type: 'lease', node}, {type: 'network'}, … */
-    check: async action => (await peer.request('checkPermissions', {action})).allowed,
+    /**
+     * Whether this APP, or the lease `as` that it gave, may do something: {type: 'call', node, method}, {type: 'lease', node}, {type: 'network'}, …
+     * With mode "withoutData" the answer is "allowed", "denied" or "dependsOnData".
+     */
+    check: async (action, options = {}) => { const {allowed, decision} = await peer.request('checkPermissions', {action, ...options}); return decision ?? allowed; },
     publish: (event, data = {}, options = {}) => peer.request('publish', {event, data, ...options}),
     /** Replaces the subscriptions that this handler made for itself. They wake it after its process has ended, until the APP stops. */
     subscribe: async subscriptions => { await peer.request('handler.subscriptions.set', {subscriptions}); },

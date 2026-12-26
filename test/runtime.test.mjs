@@ -124,3 +124,11 @@ test('subscribe replaces the subscriptions of the handler', async t => {
   assert.deepEqual((await c.request('handler.subscriptions.set')).params, {subscriptions: list});
   await assert.rejects(runtime.subscribe([]), {name: 'OperationError', code: 'pappai.app_stopped'});
 });
+
+test('check asks for itself or for a lease, with the data or without', async t => {
+  const {c, runtime} = await start(t, {}, {}, (_, p) => p.mode ? {decision: 'dependsOnData'} : {allowed: true});
+  const action = {type: 'event', node: 'N', event: 'x'};
+  assert.equal(await runtime.check(action), true);
+  assert.equal(await runtime.check(action, {as: 'LEASE', mode: 'withoutData'}), 'dependsOnData');
+  assert.deepEqual(c.lines.map(m => m.params), [{action}, {action, as: 'LEASE', mode: 'withoutData'}]);
+});
