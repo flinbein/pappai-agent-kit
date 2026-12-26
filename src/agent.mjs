@@ -1,0 +1,289 @@
+// An agent APP: agent.* for its users and account.* for the profiles of its account. The provider supplies a backend with
+// the account and its sessions; a profile has none and works through the lease of the main APP.
+import { connect } from 'node:net';
+import { checkAccount, McpLease } from './access.mjs';
+import { parseSize, sessionSettings, validateConfig } from './config.mjs';
+import { checkLease } from './lease.mjs';
+import { MethodError, createPeer } from './runtime.mjs';
+import { visible } from './sessions.mjs';
+
+// The input travels in one line of the protocol, 16 MiB.
+const INPUT_LIMIT = 4 * 2 ** 20;
+const LOADS = new Set(['session.create', 'session.send', 'session.run', 'session.fork', 'session.handoff', 'execute']);
+// These may run for long: each gets a connection of its own, whose end cancels them.
+const LONG = new Set(['session.run', 'session.handoff', 'execute']);
+const NEUTRAL = {project: {instructions: true, skills: true}, skills: []};
+const HINTS = {lease_missing: 'The lease does not exist or was not given to this APP', lease_suspended: 'The lease is suspended', main_unreachable: 'The main APP is stopped or does not answer'};
+const permission = rule => `Give this APP the permission ${JSON.stringify(rule)}`;
+
+export async function connectLease(lease, onMessage, socketPath = '/run/pappai/rpc.sock') {
+  const peer = createPeer(connect(socketPath), onMessage);
+  try { await peer.request('as', {node: lease}); } catch (e) { peer.close(); throw e; }
+  return peer;
+}
+
+async function readInput(input, {call, stdin}) {
+  if (input.input !== undefined) return input.input;
+  if (!call.streams?.stdin) throw new MethodError('invalid_input', 'Give the message in `input` or on stdin', {path: '/input'});
+  const parts = [];
+  let size = 0;
+  for await (const part of await stdin()) {
+    if ((size += part.length) > INPUT_LIMIT) throw new MethodError('agent.input_too_large', 'The input is larger than 4 MiB; put it into a file that the lease opens');
+    parts.push(Buffer.from(part));
+  }
+  return Buffer.concat(parts).toString();
+}
+async function answerText(output, {call, stdout}) {
+  if (!call.streams?.stdout) return {output};
+  const stream = await stdout();
+  await new Promise((resolve, reject) => { stream.once('error', reject); stream.end(typeof output === 'string' ? output : JSON.stringify(output), resolve); });
+  return {};
+}
+
+/**
+ * @param {object} options
+ * @param {{call: Function, publish: Function, check(action: object): Promise<boolean>}} options.runtime
+ * @param {string} options.self the node ID of this APP
+ * @param {import('./config.mjs').ConfigStore} options.config
+ * @param {{name: string, title: string, version: string}} options.provider
+ * @param {(publish: (owner: string | null, name: string, data: object) => void, limits: () => {maxSessionSize: number, maxActiveTurns: number}) => Promise<object>} options.startBackend
+ *   gives {status(), index, reads: {list, get, history, turn}, sessions, stop()}
+ */
+export function createAgent({runtime, self, config, provider, startBackend, connectLease: open = connectLease, delays = [250, 1000, 5000, 15000], log = m => console.error(m)}) {
+  const mcpLease = new McpLease(runtime, self);
+  let backend = null, link = null, stopped = false;
+  const settings = () => config.get().config;
+  const mode = () => settings().account === 'self' ? 'self' : settings().account ? 'lease' : null;
+
+  // ---- The account of this APP
+
+  const limits = () => { const {maxSessionSize = '200MB', maxActiveTurns = 4} = settings().limits ?? {}; return {maxSessionSize: parseSize(maxSessionSize), maxActiveTurns}; };
+  let refused = false;
+  const publish = (event, data, options) => runtime.publish(event, data, options).catch(e => { if (!refused) log(`${event} was not published: ${e.code}`); refused = true; });
+  const publishFor = (owner, name, data) => owner === null ? publish(`agent.${name}`, data) : publish(`account.${name}`, data, {to: owner});
+  const local = () => backend ??= startBackend(publishFor, limits).catch(e => { backend = null; throw e; });
+  const stopLocal = async () => { const old = backend; backend = null; if (old) await (await old).stop(); };
+
+  // ---- The account of another APP
+
+  const accountError = state => new MethodError('account_unavailable', `The account is not available: ${state}. ${HINTS[state]}`, {state});
+  const stateOf = e => ({'pappai.not_found': 'lease_missing', 'pappai.permission_denied': 'lease_missing', 'pappai.lease_revoked': 'lease_missing', 'pappai.invalid_input': 'lease_missing'})[e.code] ?? 'main_unreachable';
+  /** The lease of the main APP: {main} or {state} when it cannot be used. */
+  async function readLease1(lease) {
+    try {
+      const [node, data] = await Promise.all([runtime.call(lease, '$.node.get'), runtime.call(lease, '$.lease.get')]);
+      if (node.type !== 'lease' || !data.to.includes(self)) return {state: 'lease_missing'};
+      return data.suspended ? {main: node.parentId, state: 'lease_suspended'} : {main: node.parentId};
+    } catch (e) { return {state: stateOf(e)}; }
+  }
+
+  /** Keeps a connection through the lease: calls go over it, and events of the account come in. */
+  class Link {
+    #timer; #attempt = 0; #opening = null; #peer = null; #closed = false;
+    constructor(lease) { this.lease = lease; this.main = null; }
+    get peer() { return this.#opening ??= this.#open(); }
+    async #open() {
+      const {main, state} = await readLease1(this.lease);
+      if (state) { this.#opening = null; throw accountError(state); }
+      this.main = main;
+      try {
+        const peer = this.#peer = await open(this.lease, m => this.#heard(m));
+        if (this.#closed) { peer.close(); throw accountError('main_unreachable'); }
+        void peer.closed.then(() => { if (this.#peer === peer) { this.#peer = null; this.#opening = null; this.#again(); } });
+        await peer.request('subscriptions.add', {subscriptions: [{id: 'account', node: main}]});
+        this.#attempt = 0;
+        return peer;
+      } catch (e) { this.#opening = null; throw e.code === 'account_unavailable' ? e : accountError(stateOf(e)); }
+    }
+    #heard(m) {
+      if (m.method !== '$.event' || m.params.from !== this.main) return;
+      const {name, data} = m.params;
+      if (name === 'agent.status.changed') void statusChanged(); else if (name.startsWith('account.')) void publish(`agent.${name.slice('account.'.length)}`, data);
+    }
+    #again() {
+      if (this.#closed) return;
+      clearTimeout(this.#timer);
+      this.#timer = setTimeout(() => this.keep(), delays[Math.min(this.#attempt++, delays.length - 1)]);
+      this.#timer.unref();
+    }
+    /** Opens the connection and holds it. */
+    async keep() { try { await this.peer; } catch { this.#again(); } }
+    async call(method, input, signal) {
+      const peer = await this.peer, params = {node: this.main, method, input};
+      const request = async p => { try { return await p.request('call', params); } catch (e) {
+        if (['closed', 'pappai.lease_suspended', 'pappai.app_stopped'].includes(e.code)) throw accountError((await readLease1(this.lease)).state ?? 'main_unreachable');
+        // The answer of the main APP is the answer of this one.
+        throw new MethodError(e.code, e.message, e.data);
+      } };
+      if (!signal) return request(peer);
+      const own = await open(this.lease, () => {}).catch(e => { throw accountError(stateOf(e)); });
+      const stop = () => own.close();
+      signal.addEventListener('abort', stop, {once: true});
+      if (signal.aborted) stop();
+      try { return await request(own); } finally { signal.removeEventListener('abort', stop); own.close(); }
+    }
+    close() { this.#closed = true; clearTimeout(this.#timer); this.#peer?.close(); }
+  }
+
+  const named = async (rule, run) => { try { return await run(); } catch (e) { if (e.code === 'pappai.permission_denied') throw new MethodError('permission_denied', permission(rule)); throw e; } };
+
+  /** agent.* of a profile: the same method of the account, with the leases and connections that the profile adds. */
+  async function remote(name, {lease, settings: given, input: _, ...input}, ctx, text) {
+    await link.peer;
+    const {main} = link, {mcp, pappai, defaults: {strict, ...defaults}} = settings();
+    const body = {...input, ...(text !== undefined ? {input: text} : {})};
+    if (lease !== undefined) {
+      const {to} = await checkLease(runtime, {lease, call: ctx.call, self, delegate: true});
+      if (!to.includes(main)) await named({node: main, lease: true}, () => runtime.call(lease, '$.lease.holders.add', {node: main}));
+      body.userLease = lease;
+    }
+    if (name === 'session.create' || name === 'execute') { body.settings = sessionSettings(defaults, given); body.strict = input.strict ?? strict; } else if (given !== undefined) body.settings = given;
+    if (LOADS.has(name)) {
+      const own = await named({node: main, lease: true}, () => mcpLease.ensure({main, mcp}));
+      Object.assign(body, {mcp, pappai, ...(own ? {mcpLease: own} : {})});
+    }
+    return link.call(`account.${name}`, body, LONG.has(name) ? ctx.signal : undefined);
+  }
+
+  // ---- Methods
+
+  /** One method on the backend. who: whose sessions it sees, what it adds to them. */
+  async function serve(name, {input, lease, session, ...rest}, {owner, access, strict, defaults, signal}) {
+    const {index, reads, sessions} = await local();
+    const direct = owner === null;
+    if (name === 'execute') return sessions.execute({input, lease, settings: sessionSettings(defaults, rest.settings), access, strict, resultSchema: rest.resultSchema, signal});
+    if (name === 'session.create') return sessions.create({owner, lease, title: rest.title, settings: sessionSettings(defaults, rest.settings), access, strict});
+    if (name === 'session.list') return reads.list({...rest, owner, direct});
+    const row = visible(index.get(session), {lease: owner});
+    // Somebody who calls the main APP goes on with a profile's session as the profile left it.
+    const own = direct && row.owner !== null ? row.state.access ?? {...access, mcpLease: null, mcp: []} : access;
+    switch (name) {
+      case 'session.get': return reads.get(row, {direct});
+      case 'session.history': return reads.history(row, rest);
+      case 'session.turn.get': return reads.turn(row, rest.turn);
+      case 'session.send': return sessions.send(row, {input, ...rest, access: own});
+      case 'session.run': return sessions.run(row, {input, ...rest, access: own, signal});
+      case 'session.fork': return sessions.fork(row, {...rest, access: own});
+      case 'session.handoff': return {output: await sessions.handoff(row, {signal})};
+      case 'session.interrupt': await sessions.interrupt(row); return {};
+      case 'session.rename': await sessions.rename(row, rest.title); return {};
+      case 'session.settings.set': await sessions.set(row, rest.settings); return {};
+      case 'session.delete': await sessions.delete(row); return {};
+      default: throw new MethodError('unknown_method', `No method ${name}`);
+    }
+  }
+
+  const TEXT_IN = new Set(['session.send', 'session.run', 'execute']), TEXT_OUT = new Set(['session.handoff', 'execute']);
+  const user = name => async (input, ctx) => {
+    if (!mode()) throw new MethodError('unconfigured', 'This APP has no account yet: sign in, or set `account` with agent.config.set');
+    const text = TEXT_IN.has(name) ? await readInput(input, ctx) : undefined;
+    let result;
+    if (mode() === 'lease') result = await remote(name, input, ctx, text);
+    else {
+      if (input.lease !== undefined) await checkLease(runtime, {lease: input.lease, call: ctx.call, self});
+      const {mcp, pappai, defaults: {strict, ...defaults}} = settings();
+      result = await serve(name, {...input, ...(text !== undefined ? {input: text} : {})}, {owner: null, access: {mcpLease: null, mcp, pappai}, strict: input.strict ?? strict, defaults, signal: ctx.signal});
+    }
+    return TEXT_OUT.has(name) ? answerText(result.output, ctx) : result;
+  };
+  const account = name => async ({userLease, mcpLease: given, mcp = [], pappai = false, strict = false, ...input}, ctx) => {
+    if (mode() !== 'self') throw new MethodError('account_not_local', 'This APP has no account of its own');
+    await checkAccount(runtime, {call: ctx.call, userLease, mcpLease: given, self});
+    // Without the lease the connections would be opened with the rights of this APP.
+    if (mcp.length && !given) throw new MethodError('permission_denied', 'The connections in `mcp` need `mcpLease`');
+    const text = TEXT_IN.has(name) ? await readInput(input, ctx) : undefined;
+    return serve(name, {...input, ...(userLease !== undefined ? {lease: userLease} : {}), ...(text !== undefined ? {input: text} : {})},
+      {owner: ctx.call.lease, access: {mcpLease: given ?? null, mcp, pappai}, strict, defaults: NEUTRAL, signal: ctx.signal});
+  };
+
+  // ---- State and configuration
+
+  async function accountState({account}) {
+    if (!account) return {mode: null, state: 'unconfigured'};
+    const read = async run => { try { const {version: _, ...status} = await run(); return status; } catch (e) { return {state: e.data?.state ?? 'error', ...(e.data?.state ? {} : {hint: e.message})}; } };
+    if (account === 'self') return {mode: 'self', ...await read(async () => (await local()).status())};
+    const {state} = await readLease1(account.lease);
+    if (state) return {mode: 'lease', lease: account.lease, state};
+    if (link?.lease === account.lease) return {mode: 'lease', lease: account.lease, ...await read(() => link.call('account.status', {}))};
+    const trial = new Link(account.lease);
+    try { return {mode: 'lease', lease: account.lease, ...await read(() => trial.call('account.status', {}))}; } finally { trial.close(); }
+  }
+  const mcpStates = mcp => Promise.all(mcp.map(async ({node, tools}) => {
+    const allowed = await runtime.check({type: 'call', node, method: 'mcp.use', data: tools ? {tools} : {}}).catch(() => false);
+    return allowed ? {node, state: 'ok'} : {node, state: 'permission_denied', hint: permission({node, methods: 'mcp.use'})};
+  }));
+  async function status() {
+    const {config: c, version} = config.get();
+    const [state, mcp] = await Promise.all([accountState(c), mcpStates(c.mcp)]);
+    return {provider: {name: provider.name, version: provider.version}, account: state, mcp, pappai: c.pappai, configVersion: version};
+  }
+  async function warningsOf(c) {
+    const warnings = [], warn = (field, code, hint) => warnings.push({field, code, hint});
+    if (typeof c.account === 'object') {
+      const {main, state} = await readLease1(c.account.lease);
+      if (state) warn('/account', state, HINTS[state]);
+      else {
+        const found = await accountState(c);
+        if (HINTS[found.state]) warn('/account', found.state, HINTS[found.state]); else if (found.state === 'error') warn('/account', 'error', found.hint);
+        if (!await runtime.check({type: 'lease', node: main}).catch(() => false)) warn('/account', 'permission_denied', permission({node: main, lease: true}));
+      }
+    } else if (c.account === 'self' && !await runtime.check({type: 'network'}).catch(() => false)) warn('/account', 'permission_denied', permission({network: true}));
+    (await mcpStates(c.mcp)).forEach((m, i) => { if (m.state !== 'ok') warn(`/mcp/${i}`, m.state, m.hint); });
+    return warnings;
+  }
+  async function statusChanged() { if (!stopped) await publish('agent.status.changed', {status: await status()}); }
+
+  /** Starts what the configuration needs and stops the rest. */
+  let applying = Promise.resolve();
+  const apply = () => applying = applying.then(async () => {
+    const {account: a} = settings(), lease = typeof a === 'object' ? a.lease : null;
+    if (link && link.lease !== lease) { link.close(); link = null; }
+    if (lease && !link) { link = new Link(lease); await link.keep(); }
+    if (lease) await stopLocal();
+    if (a === 'self') await local().catch(e => log(`the account did not start: ${e.message}`));
+  });
+
+  const names = ['session.create', 'session.list', 'session.get', 'session.history', 'session.send', 'session.run', 'session.interrupt', 'session.turn.get', 'session.rename', 'session.settings.set', 'session.fork', 'session.handoff', 'session.delete', 'execute'];
+  const methods = {
+    'agent.status': status,
+    'agent.config.get': async () => { const {config: c, version} = config.get(); return {config: c, version}; },
+    'agent.config.set': async ({config: next, baseVersion, strict = false}) => {
+      const warnings = await warningsOf(validateConfig(next));
+      if (strict && warnings.length) throw new MethodError('invalid_config', warnings.map(w => `${w.field}: ${w.hint}`).join('; '), {warnings});
+      const {version} = await config.set({config: next, baseVersion});
+      await apply();
+      void statusChanged();
+      return {version, warnings};
+    },
+    'account.status': async (_, {call}) => {
+      if (mode() !== 'self') throw new MethodError('account_not_local', 'This APP has no account of its own');
+      if (!call.lease) throw new MethodError('permission_denied', 'These methods work only through the lease of a profile');
+      return (await local()).status();
+    },
+    ...Object.fromEntries(names.flatMap(n => [[`agent.${n}`, user(n)], [`account.${n}`, account(n)]])),
+  };
+
+  return {
+    methods, status, statusChanged,
+    /** The backend, for the sign-in of the provider. */
+    local,
+    /** Begins a sign-in. It takes the place of the account of another APP once it has succeeded. */
+    async signIn(start) {
+      const result = await start(await local());
+      return mode() === 'lease' ? {...result, warnings: ['After the sign-in this APP uses its own account. The sessions made so far stay with the main APP and are no longer seen here.']} : result;
+    },
+    async signedIn() {
+      if (mode() !== 'self') { await config.set({config: ({limits: _, ...c}) => ({...c, account: 'self'})}); await apply(); }
+      await statusChanged();
+    },
+    onEvent({name, data}) {
+      const lease = data?.lease;
+      if (!lease || !name.startsWith('pappai.lease.')) return;
+      if (link?.lease === lease) { void statusChanged(); if (name !== 'pappai.lease.suspended') void link.keep(); return; }
+      if (!backend) return;
+      void backend.then(({sessions}) => name === 'pappai.lease.revoked' ? sessions.leaseClosed(lease) : name === 'pappai.lease.suspended' ? sessions.leaseSuspended(lease) : null).catch(e => log(`a lease was not followed: ${e.code ?? e.message}`));
+    },
+    start: apply,
+    async stop() { stopped = true; link?.close(); await stopLocal(); },
+  };
+}
