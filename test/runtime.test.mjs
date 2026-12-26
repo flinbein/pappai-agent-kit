@@ -1,0 +1,106 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { createRuntime, MethodError } from '../src/runtime.mjs';
+import { fakeController, settle } from './fake-controller.mjs';
+
+const start = async (t, methods, extra = {}, answer) => {
+  const c = await fakeController(t, answer);
+  return {c, runtime: createRuntime({methods, channel: c.channel, socketPath: c.socketPath, onError: () => {}, ...extra})};
+};
+
+test('answers a call with its result', async t => {
+  const {c} = await start(t, {'x.sum': ({a, b}, ctx) => ({sum: a + b, from: ctx.call.from}), 'x.none': () => undefined, 'x.null': () => null});
+  c.call('1', 'x.sum', {a: 2, b: 3}); c.call('2', 'x.none'); c.call('3', 'x.null');
+  assert.deepEqual(await c.reply('1'), {id: '1', result: {sum: 5, from: 'CALLER'}});
+  assert.deepEqual(await c.reply('2'), {id: '2', result: {}});
+  assert.deepEqual(await c.reply('3'), {id: '3', result: null});
+});
+
+test('a MethodError keeps its code, any other error becomes internal without details', async t => {
+  const seen = [];
+  const {c, runtime} = await start(t, {
+    'x.known': () => { throw new MethodError('x', 'm', {a: 1}); },
+    'x.bug': () => { throw new Error('secret'); },
+    'x.op': () => runtime.call('NODE', 'y', {}),
+  }, {onError: (e, method) => seen.push([method, e.message])}, () => { throw Object.assign(new Error('no'), {code: 'pappai.permission_denied'}); });
+  c.call('1', 'x.known'); c.call('2', 'x.bug'); c.call('3', 'x.op'); c.call('4', 'x.unknown');
+  assert.deepEqual((await c.reply('1')).error, {code: 'x', message: 'm', data: {a: 1}});
+  const internal = {code: 'internal', message: 'Internal error'};
+  assert.deepEqual((await c.reply('2')).error, internal);
+  // A handler may not answer with a pappai.* code: an operation it did not handle is its own failure.
+  assert.deepEqual((await c.reply('3')).error, internal);
+  assert.equal((await c.reply('4')).error.code, 'unknown_method');
+  assert.deepEqual(seen, [['x.bug', 'secret'], ['x.op', 'no']]);
+});
+
+test('$.cancel aborts the signal and no reply follows', async t => {
+  let aborted = 0;
+  const {c} = await start(t, {'x.wait': (_, {signal}) => new Promise(r => signal.addEventListener('abort', () => { aborted++; r({late: true}); }))});
+  c.call('1', 'x.wait');
+  await settle();
+  c.send({method: '$.cancel', params: {id: '1'}});
+  await settle();
+  assert.equal(aborted, 1);
+  assert.deepEqual(c.lines, []);
+});
+
+test('stdin and stdout connect with the call ID', async t => {
+  const {c} = await start(t, {'x.cat': async (_, ctx) => {
+    const [stdin, stdout] = await Promise.all([ctx.stdin(), ctx.stdout()]);
+    for await (const d of stdin) stdout.write(String(d).toUpperCase());
+    await new Promise(r => stdout.end(r));
+    return {done: true};
+  }});
+  c.call('7', 'x.cat');
+  while (c.streams.filter(s => s.head).length < 2) await settle();
+  const of = channel => c.streams.find(s => s.head.stream.channel === channel);
+  assert.deepEqual(of('stdin').head, {stream: {call: '7', channel: 'stdin'}});
+  assert.deepEqual(of('stdout').head, {stream: {call: '7', channel: 'stdout'}});
+  of('stdin').socket.end('hello');
+  assert.deepEqual((await c.reply('7')).result, {done: true});
+  await settle();
+  assert.equal(of('stdout').text, 'HELLO');
+});
+
+test('operations and replies share the channel', async t => {
+  const {c, runtime} = await start(t, {'x.fast': () => ({ok: 1})}, {}, async (method, params) => {
+    if (method === 'call') { await settle(); return {echo: params}; }
+    return {};
+  });
+  const slow = runtime.call('NODE', 'y.get', {q: 1}, {version: '2'});
+  c.call('1', 'x.fast');
+  assert.deepEqual((await c.reply('1')).result, {ok: 1});
+  assert.deepEqual(await slow, {echo: {node: 'NODE', method: 'y.get', input: {q: 1}, version: '2'}});
+  await runtime.publish('x.changed', {n: 1}, {to: 'NODE'});
+  await runtime.setSecret('k', 'v');
+  assert.deepEqual((await c.request('publish')).params, {event: 'x.changed', data: {n: 1}, to: 'NODE'});
+  assert.deepEqual((await c.request('secret.set')).params, {key: 'k', value: 'v'});
+});
+
+test('events reach onEvent', async t => {
+  const events = [];
+  const {c} = await start(t, {}, {onEvent: e => events.push(e)});
+  c.send({method: '$.event', params: {name: 'n', from: 'F', data: {}, subscriptionIds: ['s']}});
+  await settle();
+  assert.deepEqual(events, [{name: 'n', from: 'F', data: {}, subscriptionIds: ['s']}]);
+});
+
+test('a closed channel ends the runtime', async t => {
+  let aborted = 0;
+  const {c, runtime} = await start(t, {'x.wait': (_, {signal}) => new Promise(r => signal.addEventListener('abort', () => { aborted++; r(); }))}, {}, () => new Promise(() => {}));
+  c.call('1', 'x.wait');
+  const pending = runtime.call('NODE', 'y');
+  await settle();
+  c.end();
+  await runtime.closed;
+  assert.equal(aborted, 1);
+  await assert.rejects(pending, {code: 'closed'});
+  await assert.rejects(runtime.call('NODE', 'y'), {code: 'closed'});
+});
+
+test('only a line feed ends a message, and split UTF-8 survives', async t => {
+  const {c} = await start(t, {'x.echo': input => input});
+  const text = 'a\u2028b\u2029c\rd €';
+  c.call('1', 'x.echo', {text});
+  assert.deepEqual((await c.reply('1')).result, {text});
+});

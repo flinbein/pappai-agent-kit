@@ -1,0 +1,20 @@
+{
+  "name": "@flinbein/pappai-agent-kit",
+  "version": "0.1.0",
+  "description": "Building blocks for pappai APPs that run or serve agents",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/flinbein/pappai-agent-kit.git"
+  },
+  "type": "module",
+  "engines": {"node": ">=24.2.0"},
+  "exports": {
+    "./runtime": "./src/runtime.mjs",
+    "./lease": "./src/lease.mjs",
+    "./bridge": "./src/bridge.mjs"
+  },
+  "bin": {"pappai-mcp-bridge": "bin/pappai-mcp-bridge.mjs"},
+  "files": ["bin/", "src/"],
+  "publishConfig": {"access": "public"},
+  "scripts": {"test": "node --test --test-timeout=20000 \"test/*.test.mjs\""}
+}
