@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { ConfigStore, parseSize, sessionSettings, validateConfig } from '../src/config.mjs';
+import { MethodError } from '../src/runtime.mjs';
 
 const at = path => ({code: 'invalid_config', data: {path}});
 const rejects = (value, path) => assert.throws(() => validateConfig(value), at(path));
@@ -60,4 +61,15 @@ test('a damaged file stops the APP instead of losing the configuration', () => {
   const file = join(mkdtempSync(join(tmpdir(), 'kit-config-')), 'config.json');
   writeFileSync(file, '{"version": 1');
   assert.throws(() => new ConfigStore(file), /config\.json is damaged/);
+});
+
+test('a store checks the configuration of another kind of APP with its own function', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'pappai-kit-'));
+  t.after(() => rmSync(dir, {recursive: true, force: true}));
+  const validate = value => { if (value.bad) throw new MethodError('invalid_config', 'bad'); return {apps: {}, ...value}; };
+  const file = join(dir, 'config.json'), store = new ConfigStore(file, {validate});
+  assert.deepEqual(store.get(), {version: 0, config: {apps: {}}});
+  await store.set({config: {rules: []}});
+  await assert.rejects(store.set({config: {bad: true}}), {code: 'invalid_config'});
+  assert.deepEqual(new ConfigStore(file, {validate}).get(), {version: 1, config: {apps: {}, rules: []}});
 });

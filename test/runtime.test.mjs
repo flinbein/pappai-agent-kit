@@ -113,3 +113,14 @@ test('a call cancelled while its stream connects does not wait for it', async t 
   await settle();
   assert.equal(await Promise.race([stream, new Promise(r => setTimeout(r, 1000, 'stuck'))]), 'AbortError');
 });
+
+test('subscribe replaces the subscriptions of the handler', async t => {
+  const list = [{id: 'a', node: 'BOT', events: 'x.*'}];
+  const {c, runtime} = await start(t, {}, {}, (method, {subscriptions}) => {
+    if (!subscriptions.length) throw Object.assign(new Error('no'), {code: 'pappai.app_stopped'});
+    return {};
+  });
+  assert.equal(await runtime.subscribe(list), undefined);
+  assert.deepEqual((await c.request('handler.subscriptions.set')).params, {subscriptions: list});
+  await assert.rejects(runtime.subscribe([]), {name: 'OperationError', code: 'pappai.app_stopped'});
+});

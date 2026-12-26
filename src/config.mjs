@@ -81,15 +81,18 @@ export function sessionSettings(defaults, settings = {}) {
 
 /** The configuration in a file of the APP: {version, config}. A clone of the APP has a home of its own and starts empty. */
 export class ConfigStore {
-  #file; #state = {version: 0, config: validateConfig({})}; #listeners = new Set(); #queue = Promise.resolve();
+  #file; #validate; #state; #listeners = new Set(); #queue = Promise.resolve();
 
-  constructor(file) {
+  /** validate: returns a configuration with its defaults or throws; by default the one of an agent APP */
+  constructor(file, {validate = validateConfig} = {}) {
     this.#file = file;
+    this.#validate = validate;
+    this.#state = {version: 0, config: validate({})};
     let text;
     try { text = readFileSync(file, 'utf8'); } catch (e) { if (e.code === 'ENOENT') return; throw e; }
     try {
       const {version, config} = JSON.parse(text);
-      this.#state = {version, config: validateConfig(config)};
+      this.#state = {version, config: validate(config)};
     } catch (e) { throw new Error(`${file} is damaged: ${e.message}`); }
   }
 
@@ -101,7 +104,7 @@ export class ConfigStore {
     const run = this.#queue.then(() => {
       const {version} = this.#state;
       if (baseVersion !== undefined && baseVersion !== version) throw new MethodError('version_conflict', `The configuration is at version ${version}`, {version});
-      const next = {version: version + 1, config: validateConfig(typeof config === 'function' ? config(this.#state.config) : config)};
+      const next = {version: version + 1, config: this.#validate(typeof config === 'function' ? config(this.#state.config) : config)};
       mkdirSync(dirname(this.#file), {recursive: true, mode: 0o700});
       writeFileSync(`${this.#file}.new`, JSON.stringify(next, null, 2) + '\n', {mode: 0o600});
       renameSync(`${this.#file}.new`, this.#file);

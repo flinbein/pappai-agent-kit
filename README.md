@@ -27,6 +27,7 @@ await runtime.closed;
 - A method gets the input and `{id, call, signal, stdin(), stdout()}`. `signal` aborts when the call is cancelled or the controller closes the channel.
 - A `MethodError` reaches the caller with its code, message and data. The caller learns only `internal` about any other error, so that no message leaks a secret; `onError(error, method)` gets the error itself.
 - `runtime.call(node, method, input, options)`, `me`, `publish` and `setSecret` act as the APP.
+- `runtime.subscribe([{id, node, events}])` replaces the subscriptions of the handler (`handler.subscriptions.set`). They last until the APP stops, so set them at every start.
 - `connectApp()` gives the same `call` to a process that is not the persistent handler, such as a terminal method.
 
 ## Leases named by ID

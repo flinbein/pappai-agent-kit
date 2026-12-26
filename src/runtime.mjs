@@ -123,6 +123,8 @@ export function createRuntime({methods, onEvent = () => {}, onError = (e, method
     /** Whether this APP may do something: {type: 'call', node, method}, {type: 'lease', node}, {type: 'network'}, … */
     check: async action => (await peer.request('checkPermissions', {action})).allowed,
     publish: (event, data = {}, options = {}) => peer.request('publish', {event, data, ...options}),
+    /** Replaces the subscriptions that this handler made for itself. They wake it after its process has ended, until the APP stops. */
+    subscribe: async subscriptions => { await peer.request('handler.subscriptions.set', {subscriptions}); },
     /** Stores a secret of this APP; null deletes it. */
     setSecret: (key, value) => peer.request('secret.set', {key, value}),
   };
