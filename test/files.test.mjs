@@ -5,14 +5,15 @@ import { OperationError } from '../src/runtime.mjs';
 
 const MB = 2 ** 20;
 /** The files.* operations of pappai over a small tree; `refused` paths are outside of the lease. */
-function lease(tree = {}, {refused = [], readOnly = []} = {}) {
+function lease(tree = {}, {refused = [], readOnly = [], sealed = []} = {}) {
   const calls = [], fail = code => { throw new OperationError({code, message: code}); };
   const request = async (method, p) => {
     calls.push([method, p.path, p.offset ?? p.mode]);
     if (refused.some(r => p.path.startsWith(r))) fail('pappai.permission_denied');
     const item = tree[p.path];
-    if (method === 'files.access') return {mode: readOnly.some(r => p.path.startsWith(r)) ? 'R' : 'RW', sources: [{}], masked: false};
+    if (method === 'files.access') return {mode: p.path.startsWith('/tmp/') ? 'none' : readOnly.some(r => p.path.startsWith(r)) ? 'R' : 'RW', sources: [{}], masked: false};
     if (method === 'files.write') {
+      if (sealed.includes(p.path)) fail('pappai.permission_denied');
       const data = Buffer.from(p.content, 'base64');
       assert.ok(data.length <= MB);
       tree[p.path] = p.mode === 'append' ? Buffer.concat([item, data]) : data;
@@ -42,6 +43,8 @@ test('errors name the path and are answers for the caller', async () => {
   await assert.rejects(files.write('/x/a', big), answers('permission_denied', '/x/a'));
   await assert.rejects(files.read('/w/none'), answers('not_found', '/w/none'));
   await assert.rejects(files.read('/w'), answers('invalid_input', '/w'));
+  const missing = fileAccess(async () => { throw new OperationError({code: 'pappai.failed', message: 'Cannot launch', data: {reason: 'key_missing', path: '/w/new'}}); });
+  await assert.rejects(missing.read('/w/a'), e => answers('not_found', '/w/new')(e) && /lend its folder/.test(e.message));
   const closed = fileAccess(async () => { throw new OperationError({code: 'pappai.lease_suspended', message: 'suspended'}); });
   await assert.rejects(closed.read('/w/a'), answers('pappai.lease_suspended', '/w/a'));
 });
@@ -53,5 +56,10 @@ test('check() tells before the work whether a file can be written', async () => 
   await assert.rejects(files.check('/r/a'), {code: 'permission_denied'});
   await assert.rejects(files.check('/w'), {code: 'invalid_input'});
   await assert.rejects(files.check('/w/no/a'), e => e.code === 'not_found' && e.message.includes('/w/no'));
-  assert.ok(!calls.some(([method]) => method === 'files.write'));
+  assert.ok(calls.every(([method, , mode]) => method !== 'files.write' || mode === 'append'));
+  // files.access knows nothing of a lent /tmp.
+  const tmp = lease({'/tmp': null, '/tmp/a': big, '/tmp/b': big}, {sealed: ['/tmp/b']});
+  await tmp.files.check('/tmp/a'); await tmp.files.check('/tmp/new');
+  assert.ok(tmp.tree['/tmp/a'].equals(big));
+  await assert.rejects(tmp.files.check('/tmp/b'), {code: 'permission_denied'});
 });

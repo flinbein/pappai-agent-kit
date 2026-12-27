@@ -97,7 +97,8 @@ export function createRuntime({methods, onEvent = () => {}, onError = (e, method
         stdin: () => stream(id, 'stdin', abort.signal), stdout: () => stream(id, 'stdout', abort.signal)});
       reply = {id, result: result === undefined ? {} : result};
     } catch (e) {
-      if (e instanceof MethodError) reply = {id, error: {code: e.code, message: e.message, ...(e.data !== undefined ? {data: e.data} : {})}};
+      // pappai takes no code of its own from a method.
+      if (e instanceof MethodError) reply = {id, error: {code: e.code.replace(/^pappai\./, ''), message: e.message, ...(e.data !== undefined ? {data: e.data} : {})}};
       else {
         if (!abort.signal.aborted) onError(e, method);
         reply = {id, error: {code: 'internal', message: 'Internal error'}};

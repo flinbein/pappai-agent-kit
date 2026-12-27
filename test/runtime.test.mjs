@@ -132,3 +132,10 @@ test('check asks for itself or for a lease, with the data or without', async t =
   assert.equal(await runtime.check(action, {as: 'LEASE', mode: 'withoutData'}), 'dependsOnData');
   assert.deepEqual(c.lines.map(m => m.params), [{action}, {action, as: 'LEASE', mode: 'withoutData'}]);
 });
+
+test('a code of pappai that a method passes on loses its prefix, which pappai accepts from nobody', async t => {
+  const c = await fakeController(t);
+  createRuntime({channel: c.channel, socketPath: c.socketPath, methods: {fails: () => { throw new MethodError('pappai.not_found', 'gone', {a: 1}); }}});
+  c.call('1', 'fails');
+  assert.deepEqual((await c.reply('1')).error, {code: 'not_found', message: 'gone', data: {a: 1}});
+});

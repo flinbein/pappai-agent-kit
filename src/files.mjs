@@ -15,6 +15,8 @@ const MESSAGES = {'pappai.permission_denied': ['permission_denied', p => `The le
 export function fileAccess(request) {
   const ask = async (method, params) => {
     try { return await request(method, params); } catch (e) {
+      // Nothing can be done through a lease while one of its paths is not there, not even with the others.
+      if (e.data?.reason === 'key_missing') throw new MethodError('not_found', `The lease names ${e.data.path}, which does not exist. For a new file lend its folder, or create the file first`, {path: e.data.path});
       const [code, message] = MESSAGES[e.code] ?? [];
       throw new MethodError(code ?? e.code ?? 'internal', message ? message(params.path) : `${params.path}: ${e.message}`, {path: params.path});
     }
@@ -37,10 +39,13 @@ export function fileAccess(request) {
     /** Whether write() will work, as far as one can tell before it. */
     async check(path) {
       const {mode} = await ask('files.access', {path});
-      if (mode !== 'RW') throw denied(path);
+      // pappai answers for the file keys; a lent path in /tmp is not one of them.
+      if (mode !== 'RW' && !(mode === 'none' && path.startsWith('/tmp/'))) throw denied(path);
       const found = await ask('files.stat', {path}).catch(e => { if (e.code !== 'not_found') throw e; return null; });
       if (found?.type === 'directory') throw notFile(path);
-      if (!found) await ask('files.stat', {path: posix.dirname(path)});
+      // Adding nothing asks for the right to write and changes nothing.
+      if (found) await ask('files.write', {path, mode: 'append', content: '', encoding: 'base64'});
+      else await ask('files.stat', {path: posix.dirname(path)});
     },
     /** Creates the file or replaces its content. */
     async write(path, data) {
