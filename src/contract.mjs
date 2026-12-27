@@ -19,9 +19,9 @@ const settings = object(settingFields);
 const strict = describe(boolean, 'Fail when an MCP connection is not available, instead of starting without it.');
 const input = describe(string, 'The message. May come on stdin instead.');
 const lease = describe(string, 'The ID of a lasting lease that you gave this APP: the agent works with its files, processes and rights. Needs delegate of at least 1.');
-const config = object({
+const config = extra => object({
   account: describe({anyOf: [{const: 'self'}, object({lease: string}, ['lease'])]}, '"self" signs in here; {"lease": "LEASE_ID"} uses the account of another APP.'),
-  mcp, pappai: describe(boolean, 'Give the agent the pappai tools, with the rights of its lease.'),
+  mcp, pappai: describe(boolean, 'Give the agent the pappai tools, with the rights of its lease.'), ...extra,
   defaults: object({...settingFields, strict}),
   limits: describe(object({maxSessionSize: {type: ['string', 'integer']}, maxActiveTurns: integer}), 'Only with the account "self".'),
 });
@@ -81,15 +81,15 @@ With \`"account": "self"\` this APP signs in and holds the sessions. With \`"acc
 
 /**
  * The features that every agent APP declares; the APP adds its sign-in.
- * @param {{title: string, handler?: string}} options title: the name of the agent for people
+ * @param {{title: string, handler?: string, imagegen?: boolean}} options title: the name of the agent for people; imagegen: it can draw
  */
-export function agentFeatures({title, handler = 'main'}) {
+export function agentFeatures({title, handler = 'main', imagegen = false}) {
   const method = ([description, properties, required, extra], change = x => x) =>
     ({type: 'method', handler, description, ...extra, schema: {input: change(object(properties, required))}});
   // The profile adds its own lease with the MCP connections, which the main APP cannot give itself.
   const twin = entry => method(entry, schema => {
     const {lease: own, strict: _, ...properties} = schema.properties;
-    return object({...properties, ...(own ? {userLease: string, strict} : {}), ...(entry[4] ? {mcpLease: string, mcp, pappai: boolean} : {})},
+    return object({...properties, ...(own ? {userLease: string, strict} : {}), ...(entry[4] ? {mcpLease: string, mcp, pappai: boolean, ...(imagegen ? {imagegen: boolean} : {})} : {})},
       (schema.required ?? []).map(n => n === 'lease' ? 'userLease' : n));
   });
   const event = ([description, properties]) => ({type: 'event', description, schema: {data: open(properties)}});
@@ -97,7 +97,7 @@ export function agentFeatures({title, handler = 'main'}) {
     agent: {type: 'document', description: `How to use ${title} sessions, and the permissions they need.`, doc: doc(title)},
     'agent.status': method(['Read the state of the account, the MCP connections and the configuration.', {}, [], {readOnly: true}]),
     'agent.config.get': method(['Read the configuration.', {}, [], {readOnly: true}]),
-    'agent.config.set': method(['Replace the configuration; answers with warnings about missing permissions.', {config, baseVersion: {type: 'integer', minimum: 0}, strict: describe(boolean, 'Refuse a configuration that would give warnings.')}, ['config'], {}]),
+    'agent.config.set': method(['Replace the configuration; answers with warnings about missing permissions.', {config: config(imagegen ? {imagegen: describe(boolean, 'Let the agents of this APP generate images, and serve the method for it. True by default.')} : {}), baseVersion: {type: 'integer', minimum: 0}, strict: describe(boolean, 'Refuse a configuration that would give warnings.')}, ['config'], {}]),
     'agent.execute': method(EXECUTE),
     'agent.status.changed': event(['The account, the configuration or an MCP connection changed.', {status: open()}]),
     account: {type: 'document', description: 'For profiles only: the account of this APP, used through a lease.', doc: 'Profiles call these methods through the lease that the owner of this APP gave them. Everybody else uses `agent.*`.'},

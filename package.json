@@ -17,6 +17,7 @@
     "./contract": "./src/contract.mjs",
     "./sessions": "./src/sessions.mjs",
     "./project": "./src/project.mjs",
+    "./files": "./src/files.mjs",
     "./access": "./src/access.mjs",
     "./agent": "./src/agent.mjs"
   },

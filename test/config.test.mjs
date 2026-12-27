@@ -73,3 +73,11 @@ test('a store checks the configuration of another kind of APP with its own funct
   await assert.rejects(store.set({config: {bad: true}}), {code: 'invalid_config'});
   assert.deepEqual(new ConfigStore(file, {validate}).get(), {version: 1, config: {apps: {}, rules: []}});
 });
+
+test('the switch for images is there only for a provider that draws', () => {
+  assert.equal(validateConfig({}, {imagegen: true}).imagegen, true);
+  assert.equal(validateConfig({imagegen: false}, {imagegen: true}).imagegen, false);
+  assert.throws(() => validateConfig({imagegen: 1}, {imagegen: true}), {code: 'invalid_config', data: {path: '/imagegen'}});
+  assert.throws(() => validateConfig({imagegen: true}), {code: 'invalid_config', data: {path: '/imagegen'}});
+  assert.ok(!('imagegen' in validateConfig({})));
+});

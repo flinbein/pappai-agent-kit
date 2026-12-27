@@ -29,6 +29,14 @@ test('nothing promises what this version does not do', () => {
   for (const n of ['agent.setup', 'agent.terminal', 'agent.console', 'continueAs', 'imagegen']) assert.ok(!text.includes(n), n);
 });
 
+test('only a provider that draws has the switch for images', () => {
+  const draws = agentFeatures({title: 'Codex', imagegen: true});
+  const has = (f, name) => Boolean(f[name].schema.input.properties.imagegen);
+  assert.equal(draws['agent.config.set'].schema.input.properties.config.properties.imagegen.type, 'boolean');
+  for (const n of ['session.create', 'session.send', 'session.run', 'session.fork', 'execute']) assert.deepEqual([has(draws, `account.${n}`), has(draws, `agent.${n}`), has(features, `account.${n}`)], [true, false, false], n);
+  assert.ok(!has(draws, 'account.session.list'));
+});
+
 test('schemas are closed, every feature is described in one line', () => {
   for (const [name, f] of Object.entries(features)) {
     assert.ok(f.description && !f.description.includes('\n'), name);

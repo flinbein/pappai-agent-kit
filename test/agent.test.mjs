@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { Readable, Writable } from 'node:stream';
 import test from 'node:test';
 import { createAgent } from '../src/agent.mjs';
-import { ConfigStore } from '../src/config.mjs';
+import { ConfigStore, validateConfig } from '../src/config.mjs';
 import { MethodError, OperationError } from '../src/runtime.mjs';
 import { SessionIndex } from '../src/sessions.mjs';
 
@@ -68,11 +68,11 @@ function backend(name) {
     async stop({finish = false} = {}) { this.stopped++; this.finished = finish; index.close(); }};
 }
 
-async function app(t, w, id, config) {
-  const store = new ConfigStore(join(mkdtempSync(join(tmpdir(), 'agent-')), 'config.json'));
+async function app(t, w, id, config, {imagegen = false} = {}) {
+  const store = new ConfigStore(join(mkdtempSync(join(tmpdir(), 'agent-')), 'config.json'), {validate: c => validateConfig(c, {imagegen})});
   if (config) await store.set({config});
   const runtime = w.runtime(id), local = [];
-  const agent = createAgent({runtime, self: id, config: store, provider: {name: 'codex', title: 'Codex', version: '1'}, connectLease: w.connectLease(id), delays: [5],
+  const agent = createAgent({runtime, self: id, config: store, provider: {name: 'codex', title: 'Codex', version: '1', imagegen}, connectLease: w.connectLease(id), delays: [5],
     startBackend: async publish => { const b = backend(id); b.publish = publish; local.push(b); return b; }, log: () => {}});
   t.after(() => agent.stop());
   w.apps[id] = agent;
@@ -81,11 +81,11 @@ async function app(t, w, id, config) {
     call: (method, input = {}, call = {}, more = {}) => agent.methods[method](input, {call: {from: 'CALLER', lease: null, holder: null, streams: {}, ...call}, signal: new AbortController().signal, ...more})};
 }
 /** MAIN, a profile with the lease P1, and the lease S of a caller for the profile. */
-async function pair(t, config = {}) {
+async function pair(t, config = {}, options) {
   const w = workspace();
-  const main = await app(t, w, 'MAIN', {account: 'self', defaults: {model: 'main-model'}});
+  const main = await app(t, w, 'MAIN', {account: 'self', defaults: {model: 'main-model'}, ...(options?.imagegen ? {imagegen: false} : {})}, options);
   w.lease('P1', 'MAIN', ['PROFILE']); w.lease('S', 'CALLER', ['PROFILE']);
-  const profile = await app(t, w, 'PROFILE', {account: {lease: 'P1'}, ...config});
+  const profile = await app(t, w, 'PROFILE', {account: {lease: 'P1'}, ...config}, options);
   return {w, main, profile, backend: main.local[0]};
 }
 
@@ -145,6 +145,30 @@ test('a profile works through its lease with its own settings and connections', 
   // A direct caller of the main APP continues the session with the connections of its profile.
   await main.call('agent.session.send', {session, input: 'x'});
   assert.deepEqual(b.log.at(-1)[2].access, made.access);
+});
+
+test('each APP decides about images for the sessions that come through it', async t => {
+  const {w, main, profile, backend: b} = await pair(t, {}, {imagegen: true});
+  await profile.call('agent.session.create', {lease: 'S'});
+  assert.equal(b.log.at(-1)[1].access.imagegen, true);
+  w.lease('M', 'CALLER', ['MAIN']);
+  await main.call('agent.session.create', {lease: 'M'});
+  assert.equal(b.log.at(-1)[1].access.imagegen, false);
+  assert.deepEqual([(await main.call('agent.status')).imagegen, (await profile.call('agent.status')).imagegen], [false, true]);
+  await profile.call('agent.config.set', {config: {account: {lease: 'P1'}, imagegen: false}});
+  await profile.call('agent.execute', {input: 'x'});
+  assert.equal(b.log.at(-1)[1].access.imagegen, false);
+});
+
+test('methods of one provider learn how this APP reaches its account', async t => {
+  const {w, main, profile} = await pair(t);
+  assert.deepEqual([main.agent.mode, await profile.agent.account()], ['self', {lease: 'P1', main: 'MAIN'}]);
+  w.stopped.add('MAIN'); w.leases.P1.suspended = true;
+  await assert.rejects(profile.agent.account(), {code: 'account_unavailable'});
+  const through = {call: {from: 'MAIN', lease: 'P1', holder: 'PROFILE'}};
+  await main.agent.checkAccount(through);
+  await assert.rejects(main.agent.checkAccount({call: {from: 'X', lease: null}}), {code: 'permission_denied'});
+  await assert.rejects(profile.agent.checkAccount(through), {code: 'account_not_local'});
 });
 
 test('a profile cannot use the rights of the main APP', async t => {

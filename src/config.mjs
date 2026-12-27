@@ -37,11 +37,14 @@ function checkSettings(c, value, path, extra = []) {
   if (value.skills !== undefined) c.list(value.skills, `${path}/skills`, c.absolute);
 }
 
-/** Returns the configuration with its defaults, or throws invalid_config with the path of the wrong field. */
-export function validateConfig(value) {
+/**
+ * Returns the configuration with its defaults, or throws invalid_config with the path of the wrong field.
+ * @param {{imagegen?: boolean}} [provider] imagegen: it can draw, so there is a switch for it
+ */
+export function validateConfig(value, {imagegen: draws = false} = {}) {
   const c = checker('invalid_config', '');
-  c.fields(value, '', ['account', 'mcp', 'pappai', 'defaults', 'limits']);
-  const {account, mcp = [], pappai = true, defaults = {}, limits} = value;
+  c.fields(value, '', ['account', 'mcp', 'pappai', ...(draws ? ['imagegen'] : []), 'defaults', 'limits']);
+  const {account, mcp = [], pappai = true, imagegen = true, defaults = {}, limits} = value;
   const profile = isObject(account);
   if (profile) c.text(c.fields(account, '/account', ['lease']).lease, '/account/lease');
   else if (account !== undefined && account !== 'self') c.fail('/account', 'expected "self" or {"lease": "LEASE_ID"}');
@@ -57,6 +60,7 @@ export function validateConfig(value) {
     for (const k of ['allow', 'deny']) if (entry.tools[k] !== undefined) c.list(entry.tools[k], `${path}/tools/${k}`, c.text);
   });
   c.flag(pappai, '/pappai');
+  if (draws) c.flag(imagegen, '/imagegen');
   checkSettings(c, defaults, '/defaults', ['strict']);
   if (defaults.strict !== undefined) c.flag(defaults.strict, '/defaults/strict');
   if (limits !== undefined) {
@@ -66,7 +70,7 @@ export function validateConfig(value) {
     if (limits.maxActiveTurns !== undefined && !(Number.isSafeInteger(limits.maxActiveTurns) && limits.maxActiveTurns > 0)) c.fail('/limits/maxActiveTurns', 'expected a number above 0');
   }
   return {
-    ...(account !== undefined ? {account} : {}), mcp, pappai,
+    ...(account !== undefined ? {account} : {}), mcp, pappai, ...(draws ? {imagegen} : {}),
     defaults: {strict: false, skills: [], ...defaults, project: {instructions: true, skills: true, ...defaults.project}},
     ...(account === 'self' || limits ? {limits: {maxSessionSize: '200MB', maxActiveTurns: 4, ...limits}} : {}),
   };
@@ -97,6 +101,8 @@ export class ConfigStore {
   }
 
   get() { return this.#state; }
+  /** The configuration with its defaults, or an error; nothing is stored. */
+  validate(config) { return this.#validate(config); }
   onChange(listener) { this.#listeners.add(listener); return () => this.#listeners.delete(listener); }
 
   /** One change at a time. A config function gets the current configuration and returns the next one. */

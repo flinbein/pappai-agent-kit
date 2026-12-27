@@ -2,7 +2,7 @@
 // the account and its sessions; a profile has none and works through the lease of the main APP.
 import { connect } from 'node:net';
 import { checkAccount, McpLease } from './access.mjs';
-import { parseSize, sessionSettings, validateConfig } from './config.mjs';
+import { parseSize, sessionSettings } from './config.mjs';
 import { checkLease } from './lease.mjs';
 import { MethodError, createPeer } from './runtime.mjs';
 import { visible } from './sessions.mjs';
@@ -45,7 +45,7 @@ async function answerText(output, {call, stdout}) {
  * @param {{call: Function, publish: Function, check(action: object): Promise<boolean>}} options.runtime
  * @param {string} options.self the node ID of this APP
  * @param {import('./config.mjs').ConfigStore} options.config
- * @param {{name: string, title: string, version: string}} options.provider
+ * @param {{name: string, title: string, version: string, imagegen?: boolean}} options.provider imagegen: its sessions can draw when the configuration allows it
  * @param {(publish: (owner: string | null, name: string, data: object) => void, limits: () => {maxSessionSize: number, maxActiveTurns: number}) => Promise<object>} options.startBackend
  *   gives {status(), index, reads: {list, get, history, turn}, sessions, stop({finish})}; finish: the turns end now, because this APP goes on without the account
  */
@@ -130,7 +130,7 @@ export function createAgent({runtime, self, config, provider, startBackend, conn
   /** agent.* of a profile: the same method of the account, with the leases and connections that the profile adds. */
   async function remote(name, {lease, settings: given, input: _, ...input}, ctx, text) {
     await link.peer;
-    const {main} = link, {mcp, pappai, defaults: {strict, ...defaults}} = settings();
+    const {main} = link, {mcp, pappai, imagegen, defaults: {strict, ...defaults}} = settings();
     const body = {...input, ...(text !== undefined ? {input: text} : {})};
     if (lease !== undefined) {
       const {to} = await checkLease(runtime, {lease, call: ctx.call, self, delegate: true});
@@ -140,12 +140,18 @@ export function createAgent({runtime, self, config, provider, startBackend, conn
     if (name === 'session.create' || name === 'execute') { body.settings = sessionSettings(defaults, given); body.strict = input.strict ?? strict; } else if (given !== undefined) body.settings = given;
     if (LOADS.has(name)) {
       const own = await named({node: main, lease: true}, () => mcpLease.ensure({main, mcp}));
-      Object.assign(body, {mcp, pappai, ...(own ? {mcpLease: own} : {})});
+      Object.assign(body, {mcp, pappai, ...draws(imagegen), ...(own ? {mcpLease: own} : {})});
     }
     return link.call(`account.${name}`, body, LONG.has(name) ? ctx.signal : undefined);
   }
 
   // ---- Methods
+
+  const draws = imagegen => provider.imagegen ? {imagegen} : {};
+  const checkProfile = async ({call}, leases = {}) => {
+    if (mode() !== 'self') throw new MethodError('account_not_local', 'This APP has no account of its own');
+    await checkAccount(runtime, {call, ...leases, self});
+  };
 
   /** One method on the backend. who: whose sessions it sees, what it adds to them. */
   async function serve(name, {input, lease, session, ...rest}, {owner, access, strict, defaults, signal}) {
@@ -181,19 +187,18 @@ export function createAgent({runtime, self, config, provider, startBackend, conn
     if (mode() === 'lease') result = await remote(name, input, ctx, text);
     else {
       if (input.lease !== undefined) await checkLease(runtime, {lease: input.lease, call: ctx.call, self});
-      const {mcp, pappai, defaults: {strict, ...defaults}} = settings();
-      result = await serve(name, {...input, ...(text !== undefined ? {input: text} : {})}, {owner: null, access: {mcpLease: null, mcp, pappai}, strict: input.strict ?? strict, defaults, signal: ctx.signal});
+      const {mcp, pappai, imagegen, defaults: {strict, ...defaults}} = settings();
+      result = await serve(name, {...input, ...(text !== undefined ? {input: text} : {})}, {owner: null, access: {mcpLease: null, mcp, pappai, ...draws(imagegen)}, strict: input.strict ?? strict, defaults, signal: ctx.signal});
     }
     return TEXT_OUT.has(name) ? answerText(result.output, ctx) : result;
   };
-  const account = name => async ({userLease, mcpLease: given, mcp = [], pappai = false, strict = false, ...input}, ctx) => {
-    if (mode() !== 'self') throw new MethodError('account_not_local', 'This APP has no account of its own');
-    await checkAccount(runtime, {call: ctx.call, userLease, mcpLease: given, self});
+  const account = name => async ({userLease, mcpLease: given, mcp = [], pappai = false, imagegen = false, strict = false, ...input}, ctx) => {
+    await checkProfile(ctx, {userLease, mcpLease: given});
     // Without the lease the connections would be opened with the rights of this APP.
     if (mcp.length && !given) throw new MethodError('permission_denied', 'The connections in `mcp` need `mcpLease`');
     const text = TEXT_IN.has(name) ? await readInput(input, ctx) : undefined;
     return serve(name, {...input, ...(userLease !== undefined ? {lease: userLease} : {}), ...(text !== undefined ? {input: text} : {})},
-      {owner: ctx.call.lease, access: {mcpLease: given ?? null, mcp, pappai}, strict, defaults: NEUTRAL, signal: ctx.signal});
+      {owner: ctx.call.lease, access: {mcpLease: given ?? null, mcp, pappai, ...draws(imagegen)}, strict, defaults: NEUTRAL, signal: ctx.signal});
   };
 
   // ---- State and configuration
@@ -215,7 +220,7 @@ export function createAgent({runtime, self, config, provider, startBackend, conn
   async function status() {
     const {config: c, version} = config.get();
     const [state, mcp] = await Promise.all([accountState(c), mcpStates(c.mcp)]);
-    return {provider: {name: provider.name, version: provider.version}, account: state, mcp, pappai: c.pappai, configVersion: version};
+    return {provider: {name: provider.name, version: provider.version}, account: state, mcp, pappai: c.pappai, ...draws(c.imagegen), configVersion: version};
   }
   async function warningsOf(c) {
     const warnings = [], warn = (field, code, hint) => warnings.push({field, code, hint});
@@ -248,7 +253,7 @@ export function createAgent({runtime, self, config, provider, startBackend, conn
     'agent.status': status,
     'agent.config.get': async () => { const {config: c, version} = config.get(); return {config: c, version}; },
     'agent.config.set': async ({config: next, baseVersion, strict = false}) => {
-      const warnings = await warningsOf(validateConfig(next));
+      const warnings = await warningsOf(config.validate(next));
       if (strict && warnings.length) throw new MethodError('invalid_config', warnings.map(w => `${w.field}: ${w.hint}`).join('; '), {warnings});
       const {version} = await config.set({config: next, baseVersion});
       await apply();
@@ -265,6 +270,18 @@ export function createAgent({runtime, self, config, provider, startBackend, conn
 
   return {
     methods, status, statusChanged,
+    // For the methods of one provider only.
+    /** "self", "lease" for a profile, null without an account. */
+    get mode() { return mode(); },
+    /** The lease of a profile and the APP that gave it. Throws account_unavailable. */
+    async account() {
+      if (!link) throw accountError('lease_missing');
+      const {main, state} = await readLease1(link.lease);
+      if (state) throw accountError(state);
+      return {lease: link.lease, main};
+    },
+    /** Lets only profiles through, as in every account.*. */
+    checkAccount: checkProfile,
     /** The backend, for the sign-in of the provider. */
     local,
     /** Begins a sign-in. It takes the place of the account of another APP once it has succeeded. */

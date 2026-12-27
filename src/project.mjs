@@ -1,17 +1,12 @@
 // The skills of a session, in the format that Codex and Claude share: a folder with SKILL.md. Everything is read with the
 // rights of the session's lease.
 import { posix } from 'node:path';
-import { MethodError, createPeer } from './runtime.mjs';
-import { connect } from 'node:net';
+import { MethodError } from './runtime.mjs';
 
 const PLACES = ['.agents/skills', '.claude/skills'];
 
-/** The files of a lease that this APP holds. Close it when done. */
-export async function leaseFiles(lease, socketPath = '/run/pappai/rpc.sock') {
-  const peer = createPeer(connect(socketPath));
-  try { await peer.request('as', {node: lease}); } catch (e) { peer.close(); throw e; }
-  return {stat: path => peer.request('files.stat', {path}), list: path => peer.request('files.list', {path}), close: peer.close};
-}
+// The skills of a session came first; other packages take it from here.
+export { leaseFiles } from './files.mjs';
 
 /**
  * @param {{stat(path: string): Promise<{type: string}>, list(path: string): Promise<{entries: {name: string}[]}>}} files
