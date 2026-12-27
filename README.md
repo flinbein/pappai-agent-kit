@@ -56,7 +56,7 @@ try {
 } finally { files.close(); }
 ```
 
-`leaseFiles` takes a lease for one call or a lasting one. `read` and `write` take files of any size. `check` fails if `write` would, so use it before long work. Errors are `MethodError`s that name the path.
+`leaseFiles` takes a lease for one call or a lasting one. `read` and `write` take files of any size; `read` follows links and refuses anything that is not a file, such as a device. `check` fails if `write` would, so use it before long work. In `/tmp` it makes an empty file for a moment, because a `/tmp` that is not lent takes files and loses them. Errors are `MethodError`s that name the path.
 
 ## Terminals
 

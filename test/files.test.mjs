@@ -1,25 +1,32 @@
 import assert from 'node:assert/strict';
+import { posix } from 'node:path';
 import test from 'node:test';
 import { fileAccess } from '../src/files.mjs';
 import { OperationError } from '../src/runtime.mjs';
 
 const MB = 2 ** 20;
 /** The files.* operations of pappai over a small tree; `refused` paths are outside of the lease. */
-function lease(tree = {}, {refused = [], readOnly = [], sealed = []} = {}) {
+function lease(tree = {}, {refused = [], readOnly = [], sealed = [], tmp = []} = {}) {
   const calls = [], fail = code => { throw new OperationError({code, message: code}); };
   const request = async (method, p) => {
     calls.push([method, p.path, p.offset ?? p.mode]);
     if (refused.some(r => p.path.startsWith(r))) fail('pappai.permission_denied');
     const item = tree[p.path];
     if (method === 'files.access') return {mode: p.path.startsWith('/tmp/') ? 'none' : readOnly.some(r => p.path.startsWith(r)) ? 'R' : 'RW', sources: [{}], masked: false};
+    if (method === 'files.remove') { delete tree[p.path]; return {}; }
     if (method === 'files.write') {
-      if (sealed.includes(p.path)) fail('pappai.permission_denied');
+      if (sealed.some(r => p.path.startsWith(r))) fail('pappai.permission_denied');
+      // Every operation has a /tmp of its own, with nothing but the lent paths in it.
+      if (p.path.startsWith('/tmp/') && !tmp.some(r => p.path.startsWith(r))) return {};
       const data = Buffer.from(p.content, 'base64');
       assert.ok(data.length <= MB);
       tree[p.path] = p.mode === 'append' ? Buffer.concat([item, data]) : data;
       return {};
     }
     if (item === undefined) fail('pappai.not_found');
+    if (method === 'files.stat' && typeof item === 'object' && !Buffer.isBuffer(item) && item) return item;
+    if (method === 'files.read' && item.target) return request(method, {...p, path: posix.resolve(posix.dirname(p.path), item.target)});
+    if (method === 'files.read' && item.endless) return {encoding: 'base64', content: Buffer.alloc(p.length).toString('base64')};
     if (method === 'files.stat') return item === null ? {type: 'directory'} : {type: 'file', size: item.length};
     if (method === 'files.read') return {encoding: 'base64', content: item.subarray(p.offset, p.offset + p.length).toString('base64')};
   };
@@ -57,9 +64,23 @@ test('check() tells before the work whether a file can be written', async () => 
   await assert.rejects(files.check('/w'), {code: 'invalid_input'});
   await assert.rejects(files.check('/w/no/a'), e => e.code === 'not_found' && e.message.includes('/w/no'));
   assert.ok(calls.every(([method, , mode]) => method !== 'files.write' || mode === 'append'));
-  // files.access knows nothing of a lent /tmp.
-  const tmp = lease({'/tmp': null, '/tmp/a': big, '/tmp/b': big}, {sealed: ['/tmp/b']});
-  await tmp.files.check('/tmp/a'); await tmp.files.check('/tmp/new');
-  assert.ok(tmp.tree['/tmp/a'].equals(big));
-  await assert.rejects(tmp.files.check('/tmp/b'), {code: 'permission_denied'});
+});
+
+test('check() tells a lent path in /tmp from the empty /tmp of one operation', async () => {
+  const l = lease({'/tmp': null, '/tmp/a': big, '/tmp/b': big, '/tmp/out': null, '/tmp/ro': null}, {sealed: ['/tmp/b', '/tmp/ro'], tmp: ['/tmp/a', '/tmp/out']});
+  await l.files.check('/tmp/a'); await l.files.check('/tmp/out/new');
+  assert.ok(l.tree['/tmp/a'].equals(big));
+  assert.deepEqual(Object.keys(l.tree).sort(), ['/tmp', '/tmp/a', '/tmp/b', '/tmp/out', '/tmp/ro']);
+  for (const path of ['/tmp/b', '/tmp/new', '/tmp/ro/new']) await assert.rejects(l.files.check(path), e => e.code === 'permission_denied' && e.message.includes(path), path);
+});
+
+test('only a file is read, and never more than the limit', async () => {
+  const endless = type => ({type, size: 0, endless: true}), link = target => ({type: 'symlink', size: 1, target});
+  const {files, calls} = lease({'/w/zero': endless('other'), '/w/grows': endless('file'), '/w/a': big, '/w/link': link('a'), '/w/far': link('/w/link'), '/w/bad': link('zero'), '/w/loop': link('loop'), '/w/large': link('../w/a')});
+  assert.ok((await files.read('/w/far')).equals(big));
+  for (const path of ['/w/zero', '/w/bad', '/w/loop']) await assert.rejects(files.read(path, {limit: 3 * MB}), e => e.code === 'invalid_input' && e.message.includes(path), path);
+  await assert.rejects(files.read('/w/large', {limit: MB}), {code: 'invalid_input'});
+  assert.ok(!calls.some(([method, path]) => method === 'files.read' && path === '/w/zero'));
+  await assert.rejects(files.read('/w/grows', {limit: 3 * MB}), {code: 'invalid_input', message: /larger than 3 MB/});
+  await assert.rejects(files.check('/w/zero'), {code: 'invalid_input'});
 });
