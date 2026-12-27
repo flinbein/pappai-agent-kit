@@ -8,7 +8,8 @@ import { MethodError } from './runtime.mjs';
  * @returns {Promise<object | null>} the data of $.lease.get of userLease
  */
 export async function checkAccount(runtime, {call, userLease, mcpLease, self}) {
-  if (!call.lease) throw new MethodError('permission_denied', 'These methods work only through the lease of a profile');
+  // A profile makes these calls for itself; one that is restricted by other nodes is made for somebody else.
+  if (!call.lease || call.restrictedBy?.length) throw new MethodError('permission_denied', 'These methods work only through the lease of a profile');
   const refused = () => new MethodError('permission_denied', 'The lease is not available');
   // An agent in a session of the main APP acts through a lease that the main APP holds, as it holds the leases of everybody.
   if (call.holder === self) throw new MethodError('permission_denied', 'These methods work only through the lease of a profile');

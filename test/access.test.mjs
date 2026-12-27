@@ -35,6 +35,11 @@ test('account methods work only through the lease of a profile', async () => {
   await assert.rejects(check({userLease: 'USER'}, {from: 'CALLER', lease: null, holder: null}), {code: 'permission_denied', message: /lease of a profile/});
 });
 
+test('a call restricted by other nodes is not the profile\'s own', async () => {
+  await check({userLease: 'USER'}, {...call, restrictedBy: []});
+  await assert.rejects(check({userLease: 'USER'}, {...call, restrictedBy: [{id: 'SOMEBODY', type: 'user'}]}), {code: 'permission_denied', message: /lease of a profile/});
+});
+
 test('the MCP lease carries the filters and follows the configuration', async () => {
   const calls = [];
   const lease = new McpLease({call: async (...a) => { if (a[1] === '$.lease.get') return {}; calls.push(a); return {id: `L${calls.length}`}; }}, 'ME');

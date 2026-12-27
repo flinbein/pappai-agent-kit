@@ -23,6 +23,14 @@ test('every lease that is not the caller\'s to this APP looks the same', async (
   await assert.rejects(check(runtime({}), {lease: 5}), refused);
 });
 
+test('whoever restricts the call must own the lease as well', async () => {
+  const by = (...restrictedBy) => check(runtime({}), {call: {from: 'CALLER', restrictedBy}});
+  assert.ok(await by());
+  assert.ok(await by({id: 'CALLER', type: 'app'}, {id: 'ITS_LEASE', type: 'lease', lessor: 'CALLER'}));
+  await assert.rejects(by({id: 'CALLER', type: 'app'}, {id: 'AUTHOR', type: 'user'}), {code: 'permission_denied', message: 'The lease is not available'});
+  await assert.rejects(by({id: 'L2', type: 'lease', lessor: 'AUTHOR'}), {code: 'permission_denied'});
+});
+
 test('a suspended lease and one without the delegation it needs are told apart', async () => {
   await assert.rejects(check(runtime({suspended: true})), {code: 'lease_suspended'});
   await assert.rejects(check(runtime({delegate: false}), {delegate: true}), {code: 'lease_delegate'});
