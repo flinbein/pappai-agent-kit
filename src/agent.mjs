@@ -9,7 +9,7 @@ import { visible } from './sessions.mjs';
 
 // The input travels in one line of the protocol, 16 MiB.
 const INPUT_LIMIT = 4 * 2 ** 20;
-const LOADS = new Set(['session.create', 'session.send', 'session.run', 'session.fork', 'session.handoff', 'execute']);
+const LOADS = new Set(['session.create', 'session.send', 'session.run', 'session.fork', 'session.handoff', 'execute', 'terminal']);
 // These may run for long: each gets a connection of its own, whose end cancels them.
 const LONG = new Set(['session.run', 'session.handoff', 'execute']);
 const NEUTRAL = {project: {instructions: true, skills: true}, skills: []};
@@ -47,7 +47,7 @@ async function answerText(output, {call, stdout}) {
  * @param {import('./config.mjs').ConfigStore} options.config
  * @param {{name: string, title: string, version: string, imagegen?: boolean}} options.provider imagegen: its sessions can draw when the configuration allows it
  * @param {(publish: (owner: string | null, name: string, data: object) => void, limits: () => {maxSessionSize: number, maxActiveTurns: number}) => Promise<object>} options.startBackend
- *   gives {status(), index, reads: {list, get, history, turn}, sessions, stop({finish})}; finish: the turns end now, because this APP goes on without the account
+ *   gives {status(), index, reads: {list, get, history, turn}, sessions, openTerminal?({row, access}), stop({finish})}; finish: the turns end now, because this APP goes on without the account
  */
 export function createAgent({runtime, self, config, provider, startBackend, connectLease: open = connectLease, delays = [250, 1000, 5000, 15000], log = m => console.error(m)}) {
   const mcpLease = new McpLease(runtime, self);
@@ -127,8 +127,8 @@ export function createAgent({runtime, self, config, provider, startBackend, conn
 
   const named = async (rule, run) => { try { return await run(); } catch (e) { if (e.code === 'pappai.permission_denied') throw new MethodError('permission_denied', permission(rule)); throw e; } };
 
-  /** agent.* of a profile: the same method of the account, with the leases and connections that the profile adds. */
-  async function remote(name, {lease, settings: given, input: _, ...input}, ctx, text) {
+  /** The input of account.* for agent.* of a profile: the leases and connections that the profile adds. */
+  async function forMain(name, {lease, settings: given, input: _, ...input}, ctx, text) {
     await link.peer;
     const {main} = link, {mcp, pappai, imagegen, defaults: {strict, ...defaults}} = settings();
     const body = {...input, ...(text !== undefined ? {input: text} : {})};
@@ -137,13 +137,16 @@ export function createAgent({runtime, self, config, provider, startBackend, conn
       if (!to.includes(main)) await named({node: main, lease: true}, () => runtime.call(lease, '$.lease.holders.add', {node: main}));
       body.userLease = lease;
     }
-    if (name === 'session.create' || name === 'execute') { body.settings = sessionSettings(defaults, given); body.strict = input.strict ?? strict; } else if (given !== undefined) body.settings = given;
+    if (name === 'session.create' || name === 'execute' || name === 'terminal' && lease !== undefined) { body.settings = sessionSettings(defaults, given); body.strict = input.strict ?? strict; } else if (given !== undefined) body.settings = given;
     if (LOADS.has(name)) {
       const own = await named({node: main, lease: true}, () => mcpLease.ensure({main, mcp}));
       Object.assign(body, {mcp, pappai, ...draws(imagegen), ...(own ? {mcpLease: own} : {})});
     }
-    return link.call(`account.${name}`, body, LONG.has(name) ? ctx.signal : undefined);
+    return body;
   }
+
+  /** agent.* of a profile: the same method of the account. */
+  const remote = async (name, input, ctx, text) => link.call(`account.${name}`, await forMain(name, input, ctx, text), LONG.has(name) ? ctx.signal : undefined);
 
   // ---- Methods
 
@@ -151,6 +154,49 @@ export function createAgent({runtime, self, config, provider, startBackend, conn
   const checkProfile = async ({call}, leases = {}) => {
     if (mode() !== 'self') throw new MethodError('account_not_local', 'This APP has no account of its own');
     await checkAccount(runtime, {call, ...leases, self});
+  };
+
+  const accessOf = (row, direct, access) => direct && row.owner !== null ? row.state.access ?? {...access, mcpLease: null, mcp: []} : access;
+
+  /** A window of the provider's own program on a session; without one, on a new session of the lease. */
+  async function window({session, lease, title, settings}, who) {
+    const backend = await local(), {index, sessions} = backend;
+    const fresh = session === undefined;
+    if (fresh) ({session} = await serve('session.create', {lease, title, settings}, who));
+    const row = visible(index.get(session), {lease: who.owner});
+    try {
+      const {warnings = [], ...opened} = await backend.openTerminal({row, access: accessOf(row, who.owner === null, who.access)});
+      const missing = (row.state.mcp ?? []).filter(m => !m.ok).map(({node, error}) => `The MCP connection ${node} is not available: ${error.hint ?? error.code}`);
+      return {...opened, warnings: [...missing, ...warnings]};
+    } catch (e) { if (fresh) await sessions.delete(row).catch(() => {}); throw e; }
+  }
+  const NEW_ONLY = ['title', 'model', 'effort', 'instructions', 'cwd', 'strict'];
+  const terminals = {
+    'agent.terminal': async ({session, lease, title, strict: given, ...settings}, {call}) => {
+      if (!mode()) throw new MethodError('unconfigured', 'This APP has no account yet: sign in, or set `account` with agent.config.set');
+      const extra = {title, strict: given, ...settings};
+      if (session === undefined && lease === undefined) throw new MethodError('lease_required', 'Give `session`, or `lease` for a new one', {path: '/lease'});
+      if (session !== undefined) {
+        const wrong = lease !== undefined ? 'lease' : NEW_ONLY.find(k => extra[k] !== undefined);
+        if (wrong) throw new MethodError('invalid_input', `\`${wrong}\` is only for a new session`, {path: `/${wrong}`});
+      }
+      const input = session !== undefined ? {session} : {lease, ...(title !== undefined ? {title} : {}), ...(given !== undefined ? {strict: given} : {}), settings};
+      if (mode() === 'lease') {
+        // The program of the main APP writes its errors to the terminal; this one reaches the caller with its code.
+        if (session !== undefined) await remote('session.get', {session}, {call});
+        const body = await forMain('terminal', input, {call});
+        return {command: 'pappai', args: ['--as', link.lease, 'call', link.main, 'account.terminal', JSON.stringify(body), '--tty'], close: async () => {}};
+      }
+      if (lease !== undefined) await checkLease(runtime, {lease, call, self});
+      const {mcp, pappai, imagegen, defaults: {strict, ...defaults}} = config.get().config;
+      return window(input, {owner: null, access: {mcpLease: null, mcp, pappai, ...draws(imagegen)}, strict: given ?? strict, defaults});
+    },
+    'account.terminal': async ({userLease, mcpLease: own, mcp = [], pappai = false, imagegen = false, strict = false, ...input}, {call}) => {
+      await checkProfile({call}, {userLease, mcpLease: own});
+      if (mcp.length && !own) throw new MethodError('permission_denied', 'The connections in `mcp` need `mcpLease`');
+      if (input.session === undefined && userLease === undefined) throw new MethodError('lease_required', 'Give `session`, or `userLease` for a new one', {path: '/userLease'});
+      return window({...input, lease: userLease}, {owner: call.lease, access: {mcpLease: own ?? null, mcp, pappai, ...draws(imagegen)}, strict, defaults: NEUTRAL});
+    },
   };
 
   /** One method on the backend. who: whose sessions it sees, what it adds to them. */
@@ -162,7 +208,7 @@ export function createAgent({runtime, self, config, provider, startBackend, conn
     if (name === 'session.list') return reads.list({...rest, owner, direct});
     const row = visible(index.get(session), {lease: owner});
     // Somebody who calls the main APP goes on with a profile's session as the profile left it.
-    const own = direct && row.owner !== null ? row.state.access ?? {...access, mcpLease: null, mcp: []} : access;
+    const own = accessOf(row, direct, access);
     switch (name) {
       case 'session.get': return reads.get(row, {direct});
       case 'session.history': return reads.history(row, rest);
@@ -280,6 +326,8 @@ export function createAgent({runtime, self, config, provider, startBackend, conn
       if (state) throw accountError(state);
       return {lease: link.lease, main};
     },
+    /** For serveTerminals. */
+    openTerminal: (method, input, ctx) => terminals[method](input, ctx),
     /** Lets only profiles through, as in every account.*. */
     checkAccount: checkProfile,
     /** The backend, for the sign-in of the provider. */

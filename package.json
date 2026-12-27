@@ -18,6 +18,7 @@
     "./sessions": "./src/sessions.mjs",
     "./project": "./src/project.mjs",
     "./files": "./src/files.mjs",
+    "./terminal": "./src/terminal.mjs",
     "./access": "./src/access.mjs",
     "./agent": "./src/agent.mjs"
   },

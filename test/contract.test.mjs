@@ -37,6 +37,12 @@ test('only a provider that draws has the switch for images', () => {
   assert.ok(!has(draws, 'account.session.list'));
 });
 
+test('only an APP with a handler for terminals offers one', () => {
+  const f = agentFeatures({title: 'Codex', terminal: 'tty'});
+  for (const n of ['agent.terminal', 'account.terminal']) assert.deepEqual([f[n].handler, f[n].streams, f[n].timeoutMs, features[n]], ['tty', {terminal: 'required'}, null, undefined]);
+  assert.ok(f['account.terminal'].schema.input.properties.userLease && f['account.terminal'].schema.input.properties.mcpLease);
+});
+
 test('schemas are closed, every feature is described in one line', () => {
   for (const [name, f] of Object.entries(features)) {
     assert.ok(f.description && !f.description.includes('\n'), name);

@@ -5,6 +5,7 @@ Building blocks for [pappai](https://github.com/flinbein/pappai) APPs that run o
 - [`runtime`](#runtime): the process of a persistent handler.
 - [`lease`](#leases-named-by-id): checks a lease that a caller names by its ID.
 - [`files`](#files-of-a-lease): reads and writes files with the rights of a lease.
+- [`terminal`](#terminals): methods that run a program on the caller's terminal.
 - [`bridge`](#mcp-bridge): an MCP server for an agent over a streaming method, which reconnects.
 
 ## Runtime
@@ -56,6 +57,23 @@ try {
 ```
 
 `leaseFiles` takes a lease for one call or a lasting one. `read` and `write` take files of any size. `check` fails if `write` would, so use it before long work. Errors are `MethodError`s that name the path.
+
+## Terminals
+
+pappai starts a process for each call on a terminal, while the sessions are in the persistent process of the APP. The first asks the second what to run, over a socket in the `/tmp` of the APP.
+
+```js
+import { serveTerminals, terminalHandler, terminalProcess } from '@flinbein/pappai-agent-kit/terminal';
+
+// The manifest: a handler for the methods with streams: {terminal: 'required'}.
+handlers.terminal = terminalHandler(node, '/app/terminal.mjs');
+// The persistent process: agent.openTerminal gives {command, args, warnings?, ended?, close()}.
+const terminals = await serveTerminals({agent});
+// /app/terminal.mjs is only this:
+await terminalProcess();
+```
+
+The program runs on the terminal of the caller, and `close()` is called when it has ended or the call is gone. `{{TERM}}` in `args` becomes `xterm-sixel` for a terminal that shows images, otherwise the name that the terminal has. `agentFeatures({terminal: 'terminal'})` adds `agent.terminal` and `account.terminal`; the backend opens the program with `openTerminal({row, access})`.
 
 ## MCP bridge
 

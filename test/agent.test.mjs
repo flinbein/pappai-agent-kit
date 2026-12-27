@@ -55,7 +55,7 @@ function workspace() {
 function backend(name) {
   const index = new SessionIndex(':memory:'), log = [];
   let n = 0;
-  return {log, index, stopped: 0, accountStatus: {state: 'ok', label: 'me', plan: 'plus'},
+  return {log, index, windows: [], async openTerminal(x) { if (this.broken) fail('agent.environment_failed', 'no'); this.windows.push(x); return {command: 'codex', args: [x.row.session], close: async () => {}}; }, stopped: 0, accountStatus: {state: 'ok', label: 'me', plan: 'plus'},
     async status() { return {...this.accountStatus, version: '1'}; },
     reads: {list: x => { log.push(['list', x]); return {sessions: index.list(x.direct ? {} : {owner: x.owner}).rows.map(r => r.session)}; }, get: (row, o) => ({session: row.session, ...o}), history: async (row, p) => ({row: row.session, p}), turn: async (row, turn) => ({row: row.session, turn})},
     sessions: {
@@ -268,4 +268,43 @@ test('news of leases reach the sessions and the status', async t => {
   await main.agent.statusChanged();
   assert.deepEqual(main.events('agent.status.changed').map(e => e.to), [undefined]);
   void MethodError;
+});
+
+test('a terminal opens a new session or an old one, with the rights of its caller', async t => {
+  const w = workspace(), a = await app(t, w, 'MAIN', {account: 'self', mcp: [{node: 'GH'}], defaults: {model: 'm', effort: 'high'}}), b = a.local[0];
+  w.lease('L', 'CALLER', ['MAIN']); w.lease('OTHERS', 'SOMEBODY', ['MAIN']);
+  const open = (input, call = {}) => a.agent.openTerminal('agent.terminal', input, {call: {from: 'CALLER', lease: null, holder: null, ...call}});
+  const {command, args} = await open({lease: 'L', title: 'T', model: 'x', cwd: '/w'});
+  const [, made] = b.log.find(([n]) => n === 'create');
+  assert.deepEqual([command, made.lease, made.title, made.settings.model, made.settings.effort, made.settings.cwd, made.access.mcp], ['codex', 'L', 'T', 'x', 'high', '/w', [{node: 'GH'}]]);
+  assert.equal(b.windows[0].row.session, args[0]);
+  const n = b.log.length;
+  await open({session: args[0]});
+  assert.deepEqual([b.log.length, b.windows[1].row.session, b.windows[1].access], [n, args[0], made.access]);
+  await assert.rejects(open({}), {code: 'lease_required'});
+  await assert.rejects(open({lease: 'OTHERS'}), {code: 'permission_denied'});
+  await assert.rejects(open({session: 'none'}), {code: 'agent.session_not_found'});
+  for (const more of [{lease: 'L'}, {model: 'x'}, {title: 'x'}, {cwd: '/w'}, {strict: true}]) await assert.rejects(open({session: args[0], ...more}), {code: 'invalid_input'});
+  b.broken = true;
+  const before = b.index.owned().length;
+  await assert.rejects(open({lease: 'L'}), {code: 'agent.environment_failed'});
+  assert.equal(b.index.owned().length, before, 'no empty session is left');
+});
+
+test('a terminal of a profile is a terminal of the main APP', async t => {
+  const {w, main, profile, backend: b} = await pair(t, {mcp: [{node: 'GH'}], defaults: {effort: 'low'}});
+  const {command, args} = await profile.agent.openTerminal('agent.terminal', {lease: 'S', instructions: 'I'}, {call: {from: 'CALLER', lease: null}});
+  assert.deepEqual([command, args.slice(0, 5), args.at(-1)], ['pappai', ['--as', 'P1', 'call', 'MAIN', 'account.terminal'], '--tty']);
+  assert.deepEqual(w.leases.S.to, ['PROFILE', 'MAIN']);
+  const body = JSON.parse(args[5]), through = {call: {from: 'MAIN', lease: 'P1', holder: 'PROFILE'}};
+  assert.deepEqual([body.userLease, body.settings.effort, body.settings.instructions, body.mcp], ['S', 'low', 'I', [{node: 'GH'}]]);
+  const opened = await main.agent.openTerminal('account.terminal', body, through);
+  assert.equal(b.windows[0].row.owner, 'P1');
+  assert.deepEqual(b.windows[0].access.mcp, [{node: 'GH'}]);
+  const again = await profile.agent.openTerminal('agent.terminal', {session: opened.args[0]}, {call: {from: 'CALLER', lease: null}});
+  await main.agent.openTerminal('account.terminal', JSON.parse(again.args[5]), through);
+  await assert.rejects(main.agent.openTerminal('account.terminal', body, {call: {from: 'X', lease: null}}), {code: 'permission_denied'});
+  w.lease('M', 'CALLER', ['MAIN']);
+  const {session} = await main.call('agent.session.create', {lease: 'M'});
+  await assert.rejects(main.agent.openTerminal('account.terminal', {session}, through), {code: 'agent.session_not_found'});
 });

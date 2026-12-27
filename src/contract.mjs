@@ -81,9 +81,10 @@ With \`"account": "self"\` this APP signs in and holds the sessions. With \`"acc
 
 /**
  * The features that every agent APP declares; the APP adds its sign-in.
- * @param {{title: string, handler?: string, imagegen?: boolean}} options title: the name of the agent for people; imagegen: it can draw
+ * @param {{title: string, handler?: string, imagegen?: boolean, terminal?: string}} options title: the name of the agent for people; imagegen: it can draw;
+ *   terminal: the handler for its own program on a terminal, a process for each call
  */
-export function agentFeatures({title, handler = 'main', imagegen = false}) {
+export function agentFeatures({title, handler = 'main', imagegen = false, terminal}) {
   const method = ([description, properties, required, extra], change = x => x) =>
     ({type: 'method', handler, description, ...extra, schema: {input: change(object(properties, required))}});
   // The profile adds its own lease with the MCP connections, which the main APP cannot give itself.
@@ -92,6 +93,12 @@ export function agentFeatures({title, handler = 'main', imagegen = false}) {
     return object({...properties, ...(own ? {userLease: string, strict} : {}), ...(entry[4] ? {mcpLease: string, mcp, pappai: boolean, ...(imagegen ? {imagegen: boolean} : {})} : {})},
       (schema.required ?? []).map(n => n === 'lease' ? 'userLease' : n));
   });
+  const program = [`Open a session in the terminal program of ${title}, or a new one with \`lease\`. The other fields are for a new session.`,
+    {session, lease, title: string, model: string, effort: string, instructions: settingFields.instructions, cwd: settingFields.cwd, strict}, [], {streams: {terminal: 'required'}, timeoutMs: null}, 'start'];
+  const onTerminal = !terminal ? {} : {
+    'agent.terminal': {...method(program), handler: terminal},
+    'account.terminal': {...twin([program[0], {session, lease, title: string, settings, strict}, [], program[3], 'start']), handler: terminal},
+  };
   const event = ([description, properties]) => ({type: 'event', description, schema: {data: open(properties)}});
   const features = {
     agent: {type: 'document', description: `How to use ${title} sessions, and the permissions they need.`, doc: doc(title)},
@@ -100,6 +107,7 @@ export function agentFeatures({title, handler = 'main', imagegen = false}) {
     'agent.config.set': method(['Replace the configuration; answers with warnings about missing permissions.', {config: config(imagegen ? {imagegen: describe(boolean, 'Let the agents of this APP generate images, and serve the method for it. True by default.')} : {}), baseVersion: {type: 'integer', minimum: 0}, strict: describe(boolean, 'Refuse a configuration that would give warnings.')}, ['config'], {}]),
     'agent.execute': method(EXECUTE),
     'agent.status.changed': event(['The account, the configuration or an MCP connection changed.', {status: open()}]),
+    ...onTerminal,
     account: {type: 'document', description: 'For profiles only: the account of this APP, used through a lease.', doc: 'Profiles call these methods through the lease that the owner of this APP gave them. Everybody else uses `agent.*`.'},
     'account.status': method(['Read the state of the account.', {}, [], {readOnly: true}]),
     'account.execute': twin(EXECUTE),
