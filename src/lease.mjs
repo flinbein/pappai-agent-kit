@@ -19,6 +19,6 @@ export async function checkLease(runtime, {lease, call, self, delegate = false})
   const callers = [call.from, ...(call.restrictedBy ?? []).map(r => r.lessor ?? r.id)];
   if (node.type !== 'lease' || callers.some(c => c !== node.parentId) || !data.to.includes(self)) throw refused();
   if (data.suspended) throw new MethodError('lease_suspended', 'The lease is suspended');
-  if (delegate && data.delegate === false) throw new MethodError('lease_delegate', 'The lease must allow delegation');
+  if (delegate && !data.delegate) throw new MethodError('lease_delegate', 'The lease must allow delegation');
   return data;
 }

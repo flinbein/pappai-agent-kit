@@ -33,7 +33,7 @@ test('whoever restricts the call must own the lease as well', async () => {
 
 test('a suspended lease and one without the delegation it needs are told apart', async () => {
   await assert.rejects(check(runtime({suspended: true})), {code: 'lease_suspended'});
-  await assert.rejects(check(runtime({delegate: false}), {delegate: true}), {code: 'lease_delegate'});
+  for (const delegate of [false, 0]) await assert.rejects(check(runtime({delegate}), {delegate: true}), {code: 'lease_delegate'});
   assert.ok(await check(runtime({}), {delegate: true}));
 });
 

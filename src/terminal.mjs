@@ -113,7 +113,6 @@ export async function terminalProcess() {
   try { process.exitCode = await runTerminal({input: JSON.parse(AGENT_INPUT), call: JSON.parse(AGENT_CALL), signal: abort.signal, env, spawn: (command, args, options) => spawnChild(command, args, {...options, env})}); } catch (e) {
     const {code, message, data} = e instanceof MethodError ? e : {code: 'internal', message: 'Internal error'};
     if (code === 'internal') console.error(e);
-    process.stdout.write(`${message}\r\n`);
     spawnSync('pappai', ['throw', JSON.stringify({code: code.replace(/^(pappai\.)+/, ''), message, ...(data !== undefined ? {data} : {})})], {stdio: ['ignore', 'ignore', 'inherit']});
   }
   process.exit();
