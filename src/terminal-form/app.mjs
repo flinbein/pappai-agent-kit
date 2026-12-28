@@ -38,7 +38,7 @@ export function openForm(renderer, {form, api, run, onExit, searchMs = 250, poll
     f.ready = api.folder(ask).then(({cwd}) => cwd, () => ask.cwd ?? '/tmp').then(cwd => {
       if (f.typed || n !== f.ask) return;
       f.value = cwd;
-      shell.refresh();
+      center.redraw();
     });
   }
   const folderField = (ui, parent, key) => {
@@ -49,7 +49,7 @@ export function openForm(renderer, {form, api, run, onExit, searchMs = 250, poll
   // ---- Requests
 
   /** A page that had nothing to choose has the focus in the navigation; it goes to what has come. */
-  const arrive = key => shell.refresh(shell.ui.ring.some(e => !e.key.startsWith('nav:')) ? undefined : key);
+  const arrive = key => center.redraw(shell.ui.ring.some(e => !e.key.startsWith('nav:')) ? undefined : key);
 
   async function load({more = false} = {}) {
     const n = ++list.asked;

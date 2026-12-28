@@ -21,7 +21,8 @@ export function toConfig(config, f) {
   return {
     ...(config.account === undefined ? {} : {account: config.account}), mcp: f.mcp, pappai: f.pappai, ...(f.imagegen === undefined ? {} : {imagegen: f.imagegen}),
     defaults: {...text, skills: lines(f.skills), strict: f.strict, project: {instructions: f.projectInstructions, skills: f.projectSkills}},
-    ...(config.account === 'self' ? {limits} : {}),
+    // Before the first sign-in they are only kept.
+    ...(config.account === 'self' ? {limits} : config.account === undefined && config.limits ? {limits: config.limits} : {}),
   };
 }
 
@@ -35,9 +36,10 @@ export class Draft {
     let clash = false;
     for (const k of Object.keys(next)) {
       const touched = !same(this.fields[k], this.saved[k]);
-      if (touched && !same(next[k], this.saved[k]) && !same(next[k], this.fields[k])) clash = true;
+      const gone = LIMITS.includes(k) && config.account !== 'self';
+      if (touched && !gone && !same(next[k], this.saved[k]) && !same(next[k], this.fields[k])) clash = true;
       // Without an account of its own the APP has no limits to edit.
-      if (!touched || LIMITS.includes(k) && config.account !== 'self') this.fields[k] = structuredClone(next[k]);
+      if (!touched || gone) this.fields[k] = structuredClone(next[k]);
     }
     this.saved = next;
     return clash;

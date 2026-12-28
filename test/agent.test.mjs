@@ -89,7 +89,7 @@ async function app(t, w, id, config, {imagegen = false} = {}) {
   const agent = createAgent({runtime, self: id, config: store, provider: {name: 'codex', title: 'Codex', version: '1', imagegen}, connectLease: w.connectLease(id), delays: [5],
     // The script of the real one takes the first folder that it can enter.
     findFolder: async (lease, folders) => [...folders, w.homes[lease]].find(f => f && (w.open[lease]?.includes(f) ?? true)) ?? null,
-    startBackend: async publish => { const b = backend(id); b.publish = publish; local.push(b); return b; }, log: () => {}});
+    startBackend: async (publish, limits) => { const b = backend(id); b.publish = publish; b.limits = limits; local.push(b); return b; }, log: () => {}});
   t.after(() => agent.stop());
   w.apps[id] = agent;
   await agent.start();
@@ -495,7 +495,11 @@ test('an account is shared only by an APP that is signed in itself', async t => 
 
 test('an own account takes the place of a shared one with its limits left out', async t => {
   const {profile} = await pair(t), v = await visit(profile);
+  // Codex that is started for the sign-in only must not delete the old sessions.
+  const b = await profile.agent.local();
+  assert.equal(b.limits().unboundDays, Infinity);
   await v.signIn();
+  assert.equal(b.limits().unboundDays, 30);
   assert.equal(profile.store.get().config.limits.maxActiveTurns, 4);
   await v.use({lease: 'P1'});
   assert.equal(profile.store.get().config.limits, undefined);

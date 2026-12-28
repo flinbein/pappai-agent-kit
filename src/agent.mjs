@@ -61,7 +61,7 @@ export function createAgent({runtime, self, config, provider, startBackend, conn
 
   // ---- The account of this APP
 
-  const limits = () => { const {maxSessionSize = '200MB', maxActiveTurns = 4, unboundDays = 30} = settings().limits ?? {}; return {maxSessionSize: parseSize(maxSessionSize), maxActiveTurns, unboundDays}; };
+  const limits = () => { const {maxSessionSize = '200MB', maxActiveTurns = 4, unboundDays = 30} = settings().limits ?? {}; return {maxSessionSize: parseSize(maxSessionSize), maxActiveTurns, unboundDays: mode() === 'self' ? unboundDays : Infinity}; };
   let refused = false;
   const publish = (event, data, options) => runtime.publish(event, data, options).catch(e => { if (!refused) log(`${event} was not published: ${e.code}`); refused = true; });
   // What an agent answered is in the events too: they go to the owner of the session and the leases of the owner.

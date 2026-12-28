@@ -44,7 +44,7 @@ export async function folderTree(read, value) {
  */
 export function createCenterPages({form, api, clean, shell: getShell, onState, pollMs = 2000}) {
   const {title} = form;
-  let state = null, error = null, draft = null, nodes = null, models = null, accounts = null, shares = null, opened = null, polling, redrawing, reading = 0, stopped = false;
+  let state = null, error = null, draft = null, nodes = null, models = null, accounts = null, shares = null, opened = null, typed = '', polling, redrawing, reading = 0, stopped = false;
   const tools = new Map(), find = new Map();
   const shell = () => getShell();
   const nameOf = id => clean(nodes?.find(n => n.id === id)?.name ?? '');
@@ -52,16 +52,17 @@ export function createCenterPages({form, api, clean, shell: getShell, onState, p
   const keyOf = ({account}) => [account.mode, account.lease, account.state].join();
 
   /** Builds the page again, but does not take away what is open over it: a list, a question, or a save. */
-  function redraw() {
+  function redraw(key) {
     clearTimeout(redrawing);
-    if (shell().ui.overlay) redrawing = setTimeout(redraw, 100); else shell().refresh();
+    if (stopped) return;
+    if (shell().ui.overlay) redrawing = setTimeout(redraw, 100); else shell().refresh(key);
   }
 
   /** Reads the state again; what the user typed stays. */
   async function read() {
     const n = ++reading;
     let next;
-    try { next = await api.state(); } catch (e) { if (n === reading && !stopped) { error = e.message; if (!state) redraw(); } return; }
+    try { next = await api.state(); } catch (e) { if (n === reading && !stopped) { error = e.message; if (!state) redraw(); clearTimeout(polling); polling = setTimeout(read, pollMs * 5); } return; }
     if (n !== reading || stopped) return;
     const before = state, changed = !before || JSON.stringify(before) !== JSON.stringify(next), account = !before || keyOf(before) !== keyOf(next);
     state = next; error = null;
@@ -113,7 +114,7 @@ export function createCenterPages({form, api, clean, shell: getShell, onState, p
     else ui.callout(page, a.state === 'login_required' ? 'warn' : 'err', a.state === 'login_required' ? (from ? 'The other APP is not signed in: somebody has to sign in there.' : 'Not signed in.') : a.state === 'expired' ? (from ? 'The sign-in of the other APP has expired: somebody has to sign in there again.' : 'The sign-in has expired: sign in again.')
       : AWAY[a.state] ?? clean(a.hint ?? a.state));
     if (a.problem) ui.callout(page, 'warn', `A permission is missing. ${clean(a.problem)}`);
-    if (signIn?.error) ui.callout(page, 'err', clean(signIn.error));
+    if (signIn?.error) { ui.callout(page, 'err', clean(signIn.error)); ui.button(page, {key: 'signIn:dismiss', label: 'Dismiss', marginBottom: 1, onPress: () => void act('', () => api.cancelSignIn())}); }
 
     if (waits()) {
       const s = ui.section(page, 'Sign in');
@@ -162,7 +163,7 @@ export function createCenterPages({form, api, clean, shell: getShell, onState, p
     }
     ui.button(s, {key: 'share', label: 'Share with an APP…', onPress: async () => {
       const tree = await browseApps('Share the account with', n => n.id !== form.self && !shares?.some(x => x.to.some(t => t.id === n.id)));
-      if (tree && shell().page === 'account') shell().ui.openTree({...tree, anchor: shell().ui.ring.find(e => e.key === 'share')?.el, pick: async (node, n) => {
+      if (tree && shell().page === 'account' && !shell().ui.overlay) shell().ui.openTree({...tree, anchor: shell().ui.ring.find(e => e.key === 'share')?.el, pick: async (node, n) => {
         const done = await act('Sharing…', () => api.share({node}));
         if (!done) return;
         shares = null; show('account', 'share');
@@ -185,7 +186,7 @@ export function createCenterPages({form, api, clean, shell: getShell, onState, p
   }
   async function use({lease, main}) {
     const name = clean(main.name ?? '') || main.id;
-    if (state.account.mode && await shell().ask(`Use the account of ${name}? The sessions made so far stay with the present account and are no longer seen here.${own() ? ' The limits of this APP go back to their defaults.' : ''}`, [{label: 'Cancel', value: false}, {label: 'Use it', value: true}]) !== true) return;
+    if (state.account.mode && await shell().ask(`Use the account of ${name}? The sessions made so far stay with the present account and are no longer seen here.${own() ? ' Running turns end, and APPs that this account is shared with cannot work any more. The limits of this APP go back to their defaults: after a later sign-in here, sessions without a lease are deleted when they are not used for 30 days.' : ''}`, [{label: 'Cancel', value: false}, {label: 'Use it', value: true}]) !== true) return;
     if (await act('Changing the account…', () => api.use({lease}))) shell().note(`This APP works with the account of ${name}.`);
   }
 
@@ -196,40 +197,41 @@ export function createCenterPages({form, api, clean, shell: getShell, onState, p
     if (wait(ui, page)) return;
     learnNodes();
     const list = draft.fields.mcp;
-    ui.text(page, 'The MCP servers whose tools the agents of this APP get. Each is an APP of its own with a permission for this one.', {fg: theme.dim, wrapMode: 'word', marginBottom: 1});
-    list.forEach((entry, i) => {
+    ui.text(page, 'The MCP servers whose tools the agents of this APP get. Each is an APP of its own with a permission for this one. A change counts from the next turn, also in the sessions that exist.', {fg: theme.dim, wrapMode: 'word', marginBottom: 1});
+    list.forEach(entry => {
       const {node} = entry, found = state.mcp.find(m => m.node === node), mode = toolMode(entry.tools), id = `mcp:${node}`;
       ui.card(page, {key: id, title: nameOf(node) || node, lines: [[...TOOLS, CUSTOM].find(m => m.value === mode).name], selected: opened === node,
         ...(found && found.state !== 'ok' ? {badge: {text: 'no permission'}} : {}), onPress: () => { opened = opened === node ? null : node; shell().refresh(id); }});
       if (!found) ui.text(page, saveFirst, {fg: theme.dim, marginBottom: 1});
       else if (found.state !== 'ok') ui.callout(page, 'warn', clean(found.hint));
-      if (opened === node) connection(ui, page, entry, i);
+      if (opened === node) connection(ui, page, entry);
     });
     const add = node => {
-      if (list.some(m => m.node === node)) { shell().note('This connection is in the list already.', 'warn'); return; }
-      draft.fields.mcp = [...list, {node}]; opened = node; find.delete(node);
+      // A tool may have been chosen since the page was drawn.
+      const {mcp} = draft.fields;
+      if (mcp.some(m => m.node === node)) { shell().note('This connection is in the list already.', 'warn'); return; }
+      draft.fields.mcp = [...mcp, {node}]; opened = node; typed = ''; find.delete(node);
       shell().refresh(`mcp:${node}`);
     };
-    let typed = '';
     ui.button(page, {key: 'mcp:add', marginBottom: 1, label: '+ Add a connection…', onPress: async () => {
-      const tree = await browseApps('Choose an MCP APP', n => n.id !== form.self && !list.some(m => m.node === n.id));
-      if (tree && shell().page === 'connections') shell().ui.openTree({...tree, anchor: shell().ui.ring.find(e => e.key === 'mcp:add')?.el, pick: add});
+      const tree = await browseApps('Choose an MCP APP', n => n.id !== form.self && !draft.fields.mcp.some(m => m.node === n.id));
+      if (tree && shell().page === 'connections' && !shell().ui.overlay) shell().ui.openTree({...tree, anchor: shell().ui.ring.find(e => e.key === 'mcp:add')?.el, pick: add});
     }});
     const row = ui.row(page, {alignItems: 'flex-end'});
-    ui.input(row, {key: 'mcp:id', label: 'Or by its ID', placeholder: 'The ID of an MCP APP', onInput: v => { typed = v.trim(); }});
+    ui.input(row, {key: 'mcp:id', label: 'Or by its ID', placeholder: 'The ID of an MCP APP', value: typed, onInput: v => { typed = v.trim(); }});
     ui.button(row, {key: 'mcp:addId', label: 'Add', marginBottom: 1, onPress: () => { if (typed) add(typed); else shell().ui.focusKey('mcp:id'); }});
   }
 
-  function connection(ui, page, entry, i) {
+  function connection(ui, page, entry) {
     const {node} = entry, mode = toolMode(entry.tools), id = `tools:${node}`;
-    const change = next => { draft.fields.mcp = draft.fields.mcp.map((m, n) => n === i ? {node, ...(next ? {tools: next} : {})} : m); };
+    const change = next => { draft.fields.mcp = draft.fields.mcp.map(m => m.node === node ? {node, ...(next ? {tools: next} : {})} : m); };
     const box = ui.box(page, {flexDirection: 'column', flexShrink: 0, paddingLeft: 2, marginBottom: 1}), modes = mode === 'custom' ? [...TOOLS, CUSTOM] : TOOLS;
     ui.dropdown(box, {key: id, label: 'Tools', value: mode, options: modes, hint: modes.find(m => m.value === mode).hint, onChange: v => {
       const known = tools.get(node)?.list;
       if (v !== 'custom') change({all: undefined, readOnly: {readOnly: true}, selected: {allow: (known ?? []).filter(t => mode === 'all' || t.readOnly).map(t => t.name)}}[v]);
       shell().refresh(id);
     }});
-    if (mode === 'selected') choose(ui, box, node, () => draft.fields.mcp[i].tools.allow, allow => change({allow}));
+    if (mode === 'selected') choose(ui, box, node, () => draft.fields.mcp.find(m => m.node === node).tools.allow, allow => change({allow}));
     ui.button(box, {key: `remove:${node}`, label: 'Remove', kind: 'danger', onPress: () => { draft.fields.mcp = draft.fields.mcp.filter(m => m.node !== node); opened = null; shell().refresh('mcp:add'); }});
   }
 
@@ -272,7 +274,7 @@ export function createCenterPages({form, api, clean, shell: getShell, onState, p
   function settingsPage(ui, page) {
     if (wait(ui, page)) return;
     const f = draft.fields, set = k => v => { f[k] = v; };
-    ui.text(page, 'New sessions start with these settings. A session that exists keeps its own.', {fg: theme.dim, wrapMode: 'word', marginBottom: 1});
+    ui.text(page, 'New sessions start with the model, the instructions and the project settings; a session that exists keeps its own.', {fg: theme.dim, wrapMode: 'word', marginBottom: 1});
     if (!models && works()) {
       const mine = models = {list: null};
       void api.models().then(list => { mine.list = list; }, () => { mine.list = []; }).then(() => { if (models === mine && shell().page === 'settings') redraw(); });
@@ -297,7 +299,7 @@ export function createCenterPages({form, api, clean, shell: getShell, onState, p
     ui.checkbox(project, {key: 'set:projectSkills', label: 'Use the skills of the project', detail: 'From .agents/skills and .claude/skills', value: f.projectSkills, onChange: set('projectSkills')});
     ui.textarea(project, {key: 'set:skills', label: 'More folders with skills', height: 3, hint: 'Whole paths, one per line', value: f.skills, onInput: set('skills')});
 
-    const abilities = ui.section(page, 'Abilities');
+    const abilities = ui.section(page, 'Abilities', 'They count from the next turn, also in the sessions that exist.');
     if (f.imagegen !== undefined) ui.checkbox(abilities, {key: 'set:imagegen', label: 'Generate images', detail: 'Uses the limits of the account', value: f.imagegen, onChange: set('imagegen')});
     ui.checkbox(abilities, {key: 'set:pappai', label: 'Give the agent the pappai tools', detail: 'Only with the permissions of its session', value: f.pappai, onChange: set('pappai')});
     ui.checkbox(abilities, {key: 'set:strict', label: 'Do not start when a connection fails', detail: 'Otherwise the session starts without it', value: f.strict, onChange: set('strict')});
@@ -306,7 +308,7 @@ export function createCenterPages({form, api, clean, shell: getShell, onState, p
   function limitsPage(ui, page) {
     if (wait(ui, page)) return;
     const f = draft.fields, set = k => v => { f[k] = v; };
-    ui.text(page, 'They hold for all sessions of this account, also those of its profiles.', {fg: theme.dim, wrapMode: 'word', marginBottom: 1});
+    ui.text(page, 'They hold at once, for all sessions of this account and those of its profiles.', {fg: theme.dim, wrapMode: 'word', marginBottom: 1});
     ui.input(page, {key: 'limit:maxSessionSize', label: 'Largest session', value: f.maxSessionSize, placeholder: '200MB', hint: 'A session that has grown past it takes no more messages', onInput: set('maxSessionSize')});
     ui.input(page, {key: 'limit:maxActiveTurns', label: 'Turns at the same time', value: f.maxActiveTurns, placeholder: '4', onInput: set('maxActiveTurns')});
     ui.input(page, {key: 'limit:unboundDays', label: 'Days to keep unused sessions', value: f.unboundDays, placeholder: '30', hint: 'Only sessions without a lease of their own; the others live as long as their lease', onInput: set('unboundDays')});
@@ -328,7 +330,7 @@ export function createCenterPages({form, api, clean, shell: getShell, onState, p
   }
 
   return {
-    read, save, works, browseFolders,
+    read, save, works, browseFolders, redraw,
     /** What the pages of sessions say while the account does not work: {text, blocks}; null when it works or is not known yet. */
     get trouble() {
       if (!state || works()) return null;

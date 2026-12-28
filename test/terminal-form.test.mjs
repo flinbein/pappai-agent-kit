@@ -4,6 +4,7 @@ import { testScreen } from '@flinbein/pappai-tui/testing';
 import { MethodError } from '../src/runtime.mjs';
 import { openForm } from '../src/terminal-form/app.mjs';
 import { folderTree } from '../src/terminal-form/center.mjs';
+import { Draft, toConfig } from '../src/terminal-form/settings.mjs';
 
 const LEASE = {id: 'L', name: 'work', lessorName: 'Ann'}, sleep = ms => new Promise(r => setTimeout(r, ms));
 const row = (session, more = {}) => ({session, title: `Title ${session}`, updatedAt: Date.now() - 5 * 60_000, turn: null, lease: null, cwd: null, ...more});
@@ -20,7 +21,7 @@ async function world(t, {lent = {}, sessions = [], leases = [], folder = async (
     leases: async () => leases,
     folder: async x => { w.log.push(['folder', x]); return folder(x); },
     remove: async x => { w.log.push(['remove', x]); w.sessions = w.sessions.filter(r => r.session !== x.session); },
-    state: async () => structuredClone(w.state),
+    state: async () => { if (w.stateFails) throw new Error('away'); return structuredClone(w.state); },
     ...Object.fromEntries(['save', 'signIn', 'cancelSignIn', 'signOut', 'accounts', 'use', 'share', 'unshare', 'shares', 'models', 'nodes', 'folders', 'tools'].map(op => [op, async x => { w.log.push([op, x]); return answers[op]?.(x, w) ?? (['accounts', 'shares', 'models', 'nodes', 'folders', 'tools'].includes(op) ? [] : {}); }])),
     open: async x => { w.log.push(['open', x]); return {command: 'prog', args: [], warnings: [], close: async () => { w.log.push(['close']); }, ...await open(x, w)}; },
   };
@@ -246,6 +247,7 @@ test('a sign-in that failed or is cancelled can be repeated', async t => {
   const w = await world(t, {state: {...OUT, signIn: {error: 'The sign-in failed or ran out of time'}}, answers: {
     signIn: (_, w) => { w.state.signIn = {url: 'u', userCode: 'AB'}; return w.state.signIn; }, cancelSignIn: (_, w) => { w.state.signIn = null; return {}; }}});
   await w.see('ran out of time');
+  assert.ok(w.has('signIn:dismiss'));
   await w.press('signIn');
   await w.see('AB');
   await w.press('signIn:cancel');
@@ -306,11 +308,13 @@ test('tools that cannot be read are written by hand, and rules of the configurat
   await w.press('mcp:A');
   await w.see('No right');
   await w.fill('names:A', 'y');
+  // Without a redraw in between.
+  await w.fill('mcp:id', 'C'); await w.press('mcp:addId');
   await w.press('mcp:B');
   await w.see('Rules from the configuration');
   await w.key('s', {ctrl: true});
   await w.until(() => w.of('save').length);
-  assert.deepEqual(w.of('save')[0].config.mcp, [{node: 'A', tools: {allow: ['y']}}, {node: 'B', tools: {allow: ['get_*'], deny: ['get_all']}}]);
+  assert.deepEqual(w.of('save')[0].config.mcp, [{node: 'A', tools: {allow: ['y']}}, {node: 'B', tools: {allow: ['get_*'], deny: ['get_all']}}, {node: 'C'}]);
 });
 
 test('settings offer the models and efforts of the account, and a wrong value is shown at its field', async t => {
@@ -342,6 +346,33 @@ test('the tree of folders opens on the way to a folder, also to one that is not 
   const read = async path => { if (!tree[path]) throw new Error('no'); return tree[path].map(name => ({name, path: `${path === '/' ? '' : path}/${name}`})); };
   for (const [value, at] of [['/a/b/c', '/a/b/c'], ['/a/b/gone', '/a/b'], ['/gone/x', '/'], ['', '/'], ['/z', '/z']]) assert.equal((await folderTree(read, value)).value, at, value);
   await assert.rejects(folderTree(async () => { throw new Error('nothing'); }, '/a'), /nothing/);
+});
+
+test('limits that were set before the first sign-in stay, those of a profile go', () => {
+  const limits = {unboundDays: 365}, before = {account: undefined, mcp: [], limits};
+  assert.deepEqual(toConfig(before, new Draft(before).fields).limits, limits);
+  const d = new Draft(CONFIG);
+  d.fields.maxActiveTurns = '9';
+  assert.equal(d.rebase({...CONFIG, account: {lease: 'L'}, limits: undefined}), false);
+  assert.deepEqual([d.dirty, toConfig({account: {lease: 'L'}}, d.fields).limits], [false, undefined]);
+});
+
+test('the end of a sign-in is noticed after a request that failed', async t => {
+  const w = await world(t, {state: {...OUT, signIn: {url: 'u', userCode: 'AB-12'}}});
+  await w.see('AB-12');
+  w.stateFails = true; await sleep(50); w.stateFails = false;
+  Object.assign(w.state, stateOf());
+  await w.see('Signed in: me@example.org');
+});
+
+test('what comes late does not close a tree', async t => {
+  const gate = Promise.withResolvers(), w = await world(t, {folder: () => gate.promise, answers: {nodes: () => NODES}});
+  await go(w, 'connections');
+  await w.press('mcp:add');
+  await w.see('Choose an MCP APP');
+  gate.resolve({cwd: '/w'});
+  await sleep(150);
+  assert.match(await w.frame(), /Choose an MCP APP/);
 });
 
 test('an account that lists no models takes their names as text', async t => {
