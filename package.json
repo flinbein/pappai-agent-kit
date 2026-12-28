@@ -25,5 +25,8 @@
   "bin": {"pappai-mcp-bridge": "bin/pappai-mcp-bridge.mjs"},
   "files": ["bin/", "src/"],
   "publishConfig": {"access": "public"},
-  "scripts": {"test": "node --test --test-timeout=20000 \"test/*.test.mjs\""}
+  "scripts": {"test": "node --experimental-ffi --no-warnings --test --test-timeout=20000 \"test/*.test.mjs\""},
+  "peerDependencies": {"@flinbein/pappai-tui": "^0.1.2"},
+  "peerDependenciesMeta": {"@flinbein/pappai-tui": {"optional": true}},
+  "devDependencies": {"@flinbein/pappai-tui": "^0.1.2"}
 }

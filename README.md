@@ -64,20 +64,25 @@ try {
 
 ## Terminals
 
-pappai starts a process for each call on a terminal, while the sessions are in the persistent process of the APP. The first asks the second what to run, over a socket in the `/tmp` of the APP.
+pappai starts a process for each call on a terminal, while the sessions are in the persistent process of the APP. The first shows a form with the sessions, asks the second what to run over a socket in the `/tmp` of the APP, and runs it on the terminal of the caller. When the program ends, the form comes back.
 
 ```js
 import { serveTerminals, terminalHandler, terminalProcess } from '@flinbein/pappai-agent-kit/terminal';
 
 // The manifest: a handler for the methods with streams: {terminal: 'required'}.
 handlers.terminal = terminalHandler(node, '/app/terminal.mjs');
-// The persistent process: agent.openTerminal gives {command, args, warnings?, ended?, close()}.
+Object.assign(features, agentFeatures({title: 'Codex', terminal: {name: 'codex.terminal', handler: 'terminal'}}));
+// The persistent process. createAgent() has openTerminal.
 const terminals = await serveTerminals({agent});
 // /app/terminal.mjs is only this:
 await terminalProcess();
 ```
 
-The program runs on the terminal of the caller, and `close()` is called when it has ended or the call is gone. `{{TERM}}` in `args` becomes `xterm-sixel` for a terminal that shows images, otherwise the name that the terminal has. `agentFeatures({terminal: 'terminal'})` adds `agent.terminal` and `account.terminal`; the backend opens the program with `openTerminal({row, access})`.
+The form needs Node 26.4 or newer and `@flinbein/pappai-tui` as a dependency of the APP.
+
+`agentFeatures` adds the method of the APP and `account.terminal`, with which a profile opens a window of the main APP. The backend of `createAgent` opens the program: `openTerminal({row, access, lent?, cwd?})` gives `{command, args, warnings?, ended?, close()}`. `lent` is the lease of the window and comes only for a session without a lease of its own, `cwd` is its folder when that was chosen. `close()` is called when the program has ended or the call is gone; when `ended` settles, the program is interrupted. `{{TERM}}` in `args` becomes `xterm-sixel` for a terminal that shows images, otherwise the name that the terminal has.
+
+The method accepts a lease for the call. A new session then has no lease of its own and works with what the call lends; without it the person chooses a lasting lease. The form sees every session of the APP, of a profile only its own: the right to call the method is the right to all of them.
 
 ## MCP bridge
 

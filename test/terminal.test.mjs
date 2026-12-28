@@ -12,8 +12,9 @@ const socket = () => process.platform === 'win32' ? `\\\\.\\pipe\\pappai-term-${
 const until = async fn => { for (let i = 0; i < 300; i++) { if (fn()) return; await new Promise(r => setTimeout(r, 10)); } throw new Error('timeout'); };
 
 async function world(t, open) {
-  const w = {asked: [], closed: 0, children: [], out: '', socketPath: socket()};
-  const server = await serveTerminals({socketPath: w.socketPath, log: () => {}, agent: {openTerminal: async (method, input, ctx) => { w.asked.push([method, input, ctx.call]); return {command: 'prog', args: ['--env', 'TERM={{TERM}}', 'x'], close: async () => { w.closed++; }, ...await open?.()}; }}});
+  const w = {visit: {}, wishes: [], asked: [], closed: 0, children: [], out: '', socketPath: socket()};
+  const server = await serveTerminals({socketPath: w.socketPath, log: () => {}, agent: {openTerminal: async (method, input, ctx) => { w.asked.push([method, input, ctx.call]); return {...w.visit, open: async wish => { w.wishes.push(wish); return {command: 'prog', args: ['--env', 'TERM={{TERM}}', 'x'], close: async () => { w.closed++; }, ...await open?.(wish)}; }}; }}});
+  w.server = server;
   t.after(() => server.close());
   w.run = ({reply, env = {}, call = {id: 'C', method: 'agent.terminal'}, ...options} = {}) => {
     const stdin = Object.assign(new PassThrough(), {isTTY: true, raw: [], setRawMode(on) { this.raw.push(on); }}), stdout = new PassThrough();
@@ -82,4 +83,50 @@ test('a call that ends while the window opens leaves nothing', async t => {
   gate.resolve({});
   await until(() => w.closed === 1);
   assert.equal(w.children.length, 0);
+});
+
+// ---- A form
+
+const FORM = {title: 'Codex', lent: null};
+test('a form asks the APP, opens a program, closes it and opens another', async t => {
+  const w = await world(t);
+  w.visit = {form: FORM, list: async x => ({sessions: [x]}), remove: async () => { throw new MethodError('agent.busy', 'No', {path: '/x'}); }, folder: async () => { throw new Error('secret'); }};
+  const seen = {};
+  const code = await w.run({reply: '\x1b[?62;4c', openForm: async (form, api) => {
+    seen.form = form;
+    seen.list = await Promise.all([api.list({search: 'a'}), api.list({search: 'b'})]);
+    await assert.rejects(api.remove({session: 'S'}), {name: 'MethodError', code: 'agent.busy', message: 'No', data: {path: '/x'}});
+    await assert.rejects(api.folder({}), e => e.code === 'internal' && !e.message.includes('secret'));
+    const one = await api.open({session: 'S'});
+    seen.one = [one.command, one.args, one.warnings];
+    await one.close();
+    assert.equal(w.closed, 1);
+    const two = await api.open({cwd: '/w'});
+    seen.gone = two.ended.aborted;
+    return 0;
+  }});
+  assert.deepEqual([code, seen.form, seen.list], [0, FORM, [{sessions: [{search: 'a'}]}, {sessions: [{search: 'b'}]}]]);
+  assert.deepEqual([seen.one, seen.gone, w.wishes], [['prog', ['--env', 'TERM=xterm-sixel', 'x'], []], false, [{session: 'S'}, {cwd: '/w'}]]);
+  await until(() => w.closed === 2);
+  assert.equal(w.asked.length, 1, 'one visit');
+});
+
+test('a form hears that its program must end, and that the APP is gone', async t => {
+  const ends = [Promise.withResolvers(), Promise.withResolvers()], w = await world(t, () => ({ended: ends[w.wishes.length - 1].promise}));
+  w.visit = {form: FORM};
+  await w.run({openForm: async (_, api, {gone}) => {
+    await api.open({});
+    const two = await api.open({});
+    assert.equal(w.closed, 1, 'a visit has one window');
+    ends[0].resolve();
+    await new Promise(r => setTimeout(r, 30));
+    assert.equal(two.ended.aborted, false, 'the end of the first is not that of the second');
+    ends[1].resolve();
+    await until(() => two.ended.aborted);
+    assert.equal(gone.aborted, false);
+    await w.server.close();
+    await until(() => gone.aborted);
+    await assert.rejects(api.list({}), {code: 'account_unavailable'});
+    return 0;
+  }});
 });

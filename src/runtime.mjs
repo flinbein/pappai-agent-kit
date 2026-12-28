@@ -121,6 +121,8 @@ export function createRuntime({methods, onEvent = () => {}, onError = (e, method
     /** Calls a method of a node as this APP. */
     call: (node, method, input = {}, options = {}) => peer.request('call', {node, method, input, ...options}),
     me: () => peer.request('me'),
+    /** The nodes that this APP sees, with those above them: {nodes: [{id, parentId, type, name}]}. */
+    discover: () => peer.request('discover'),
     /**
      * Whether this APP, or the lease `as` that it gave, may do something: {type: 'call', node, method}, {type: 'lease', node}, {type: 'network'}, …
      * With mode "withoutData" the answer is "allowed", "denied" or "dependsOnData".

@@ -14,7 +14,8 @@ const fail = (code, message) => { throw new OperationError({code, message}); };
 
 /** A small pappai: leases, permissions, and the APPs created here, which call each other through their leases. */
 function workspace() {
-  const w = {leases: {}, denied: new Set(), apps: {}, connections: [], calls: [], stopped: new Set()};
+  // open: the folders that a lease opens; every one without an entry.
+  const w = {open: {}, homes: {}, leases: {}, denied: new Set(), apps: {}, connections: [], calls: [], stopped: new Set()};
   let n = 0;
   w.lease = (id, lessor, to, extra = {}) => { w.leases[id] = {lessor, to, delegate: 1, suspended: false, ...extra}; return id; };
   const call = async (as, node, method, input) => {
@@ -22,8 +23,8 @@ function workspace() {
     if (method === '$.new.lease') { const id = `new${++n}`; if (w.denied.has(`lease ${input.to[0]}`)) fail('pappai.permission_denied'); w.leases[id] = {lessor: as, to: input.to, delegate: input.delegate, suspended: false, rpc: input.rpc}; return {id}; }
     const lease = w.leases[node];
     if (!lease) fail('pappai.not_found');
-    if (method === '$.node.get') return {id: node, type: 'lease', parentId: lease.lessor};
-    if (method === '$.lease.get') return {to: lease.to, delegate: lease.delegate, suspended: lease.suspended};
+    if (method === '$.node.get') return {id: node, type: 'lease', name: node, parentId: lease.lessor};
+    if (method === '$.lease.get') return {to: lease.to, delegate: lease.delegate, suspended: lease.suspended, exec: lease.exec ?? false};
     if (method === '$.lease.holders.add') { if (w.denied.has(`lease ${input.node}`)) fail('pappai.permission_denied'); lease.to = [...lease.to, input.node]; return {}; }
     if (method === '$.permissions.set') { lease.rpc = input.permissions; return {}; }
     if (method === '$.node.delete') { delete w.leases[node]; return {}; }
@@ -31,6 +32,10 @@ function workspace() {
   };
   w.runtime = self => ({
     call: (node, method, input = {}) => call(self, node, method, input),
+    discover: async () => {
+      const mine = Object.entries(w.leases).filter(([, l]) => l.to.includes(self));
+      return {nodes: [...new Set(mine.map(([, l]) => l.lessor))].map(id => ({id, parentId: '~', type: 'user', name: id})).concat(mine.map(([id, l]) => ({id, parentId: l.lessor, type: 'lease', name: id})))};
+    },
     check: async action => !w.denied.has(`${action.type} ${action.node ?? ''}`.trim()),
     published: [], async publish(event, data, options = {}) { this.published.push({event, data, ...options}); for (const c of w.connections) if (c.open && options.to === c.lease && w.leases[c.lease]?.lessor === self) c.onMessage({method: '$.event', params: {name: event, from: self, data}}); },
   });
@@ -57,9 +62,9 @@ function backend(name) {
   let n = 0;
   return {log, index, windows: [], async openTerminal(x) { if (this.broken) fail('agent.environment_failed', 'no'); this.windows.push(x); return {command: 'codex', args: [x.row.session], close: async () => {}}; }, stopped: 0, accountStatus: {state: 'ok', label: 'me', plan: 'plus'},
     async status() { return {...this.accountStatus, version: '1'}; },
-    reads: {list: x => { log.push(['list', x]); return {sessions: index.list(x).rows.map(r => r.session)}; }, get: row => ({session: row.session}), history: async (row, p) => ({row: row.session, p}), turn: async (row, turn) => ({row: row.session, turn})},
+    reads: {list: ({leases, ...x}) => { log.push(['list', x]); return {sessions: index.list(x).rows.map(r => leases ? {session: r.session, lease: r.lease, cwd: null} : r.session)}; }, get: row => ({session: row.session}), history: async (row, p) => ({row: row.session, p}), turn: async (row, turn) => ({row: row.session, turn})},
     sessions: {
-      create: async x => { log.push(['create', x]); const session = `${name}${++n}`; index.add({session, owner: x.owner, lessor: x.lessor, lease: x.lease, settings: x.settings, state: {access: x.access}}); return {session, mcp: []}; },
+      create: async x => { log.push(['create', x]); const session = `${name}${++n}`; index.add({session, owner: x.owner, lessor: x.lease ? x.lessor : null, lease: x.lease ?? null, settings: x.settings, state: {access: x.access}}); return {session, mcp: []}; },
       send: async (row, x) => { log.push(['send', row.session, x]); return {turn: 'T', started: true}; },
       run: async (row, x) => { log.push(['run', row.session, x]); return new Promise(r => x.signal.addEventListener('abort', () => { log.push(['left']); r({turn: 'T', status: 'working'}); })); },
       interrupt: async row => { log.push(['interrupt', row.session]); }, delete: async row => { index.remove(row.session); }, rename: async (row, t) => { log.push(['rename', t]); }, set: async () => {}, fork: async (row, x) => { log.push(['fork', x]); return {session: 'F'}; },
@@ -73,6 +78,8 @@ async function app(t, w, id, config, {imagegen = false} = {}) {
   if (config) await store.set({config});
   const runtime = w.runtime(id), local = [];
   const agent = createAgent({runtime, self: id, config: store, provider: {name: 'codex', title: 'Codex', version: '1', imagegen}, connectLease: w.connectLease(id), delays: [5],
+    // The script of the real one takes the first folder that it can enter.
+    findFolder: async (lease, folders) => [...folders, w.homes[lease]].find(f => f && (w.open[lease]?.includes(f) ?? true)) ?? null,
     startBackend: async publish => { const b = backend(id); b.publish = publish; local.push(b); return b; }, log: () => {}});
   t.after(() => agent.stop());
   w.apps[id] = agent;
@@ -292,41 +299,122 @@ test('news of leases reach the sessions and the status', async t => {
   void MethodError;
 });
 
-test('a terminal opens a new session or an old one, with the rights of its caller', async t => {
-  const w = workspace(), a = await app(t, w, 'MAIN', {account: 'self', mcp: [{node: 'GH'}], defaults: {model: 'm', effort: 'high'}}), b = a.local[0];
-  w.lease('L', 'CALLER', ['MAIN']); w.lease('OTHERS', 'SOMEBODY', ['MAIN']);
-  const open = (input, call = {}) => a.agent.openTerminal('agent.terminal', input, {call: {from: 'CALLER', lease: null, holder: null, ...call}});
-  const {command, args} = await open({lease: 'L', title: 'T', model: 'x', cwd: '/w'});
-  const [, made] = b.log.find(([n]) => n === 'create');
-  assert.deepEqual([command, made.lease, made.title, made.settings.model, made.settings.effort, made.settings.cwd, made.access.mcp], ['codex', 'L', 'T', 'x', 'high', '/w', [{node: 'GH'}]]);
-  assert.equal(b.windows[0].row.session, args[0]);
-  const n = b.log.length;
-  await open({session: args[0]});
-  assert.deepEqual([b.log.length, b.windows[1].row.session, b.windows[1].access], [n, args[0], made.access]);
-  await assert.rejects(open({}), {code: 'lease_required'});
-  await assert.rejects(open({lease: 'OTHERS'}), {code: 'permission_denied'});
-  await assert.rejects(open({session: 'none'}), {code: 'agent.session_not_found'});
-  for (const more of [{lease: 'L'}, {model: 'x'}, {title: 'x'}, {cwd: '/w'}, {strict: true}]) await assert.rejects(open({session: args[0], ...more}), {code: 'invalid_input'});
+const ALL = {exec: true, delegate: 1};
+/** The form of APP a, as CALLER; `lent` is the lease that came with the call. */
+const visit = (a, call = {}) => a.agent.openTerminal('codex.terminal', {}, {call: {from: 'CALLER', lease: null, holder: null, lent: null, ...call}});
+
+test('the form of a terminal lists every session of the APP and opens it with its own lease', async t => {
+  const w = workspace(), a = await app(t, w, 'MAIN', {account: 'self', mcp: [{node: 'GH'}], defaults: {model: 'm'}}), b = a.local[0];
+  w.lease('L', 'CALLER', ['MAIN'], ALL); w.lease('O', 'SOMEBODY', ['MAIN'], ALL);
+  const {session} = await a.call('agent.session.create', {lease: 'O'}, {from: 'SOMEBODY'});
+  const v = await visit(a);
+  assert.deepEqual(v.form, {title: 'Codex', lent: null});
+  const {sessions: [row]} = await v.list({});
+  assert.deepEqual([row.session, row.lease], [session, {id: 'O', name: 'O', lessorName: 'SOMEBODY'}]);
+  await v.open({session});
+  assert.deepEqual([b.windows[0].row.session, b.windows[0].lent], [session, undefined]);
+  await assert.rejects(v.open({session: 'none'}), {code: 'agent.session_not_found'});
+  await v.remove({session});
+  assert.deepEqual((await v.list({})).sessions, []);
+});
+
+test('a new session gets a lease of the caller, or works with what the call lends', async t => {
+  const w = workspace(), a = await app(t, w, 'MAIN', {account: 'self', mcp: [{node: 'GH'}], defaults: {model: 'm', instructions: 'A'}}), b = a.local[0];
+  w.lease('L', 'CALLER', ['MAIN'], ALL); w.lease('O', 'SOMEBODY', ['MAIN'], ALL); w.lease('E', 'CALLER', ['MAIN'], ALL);
+  const made = () => b.log.filter(([n]) => n === 'create').at(-1)[1], v = await visit(a);
+  await v.open({lease: 'L', cwd: '/w', instructions: 'B'});
+  assert.deepEqual([made().lease, made().lent, made().lessor, made().settings, made().access.mcp], ['L', undefined, 'CALLER', {project: {instructions: true, skills: true}, skills: [], model: 'm', instructions: 'A\n\nB', cwd: '/w'}, [{node: 'GH'}]]);
+  await assert.rejects(v.open({cwd: '/w'}), {code: 'lease_required', data: {path: '/lease'}});
+  await assert.rejects(v.open({lease: 'O', cwd: '/w'}), {code: 'permission_denied'});
+  const lent = await visit(a, {lent: 'E'});
+  assert.deepEqual(lent.form.lent, {});
+  await lent.open({cwd: '/w'});
+  assert.deepEqual([made().lease, made().lent, b.windows.at(-1).lent], [undefined, 'E', 'E']);
+  await assert.rejects(lent.open({lease: 'L', cwd: '/w'}), {code: 'invalid_input'});
+  const {session} = b.windows.at(-1).row;
+  await lent.open({session, cwd: '/v'});
+  assert.deepEqual([b.windows.at(-1).lent, b.windows.at(-1).cwd], ['E', '/v']);
+  await assert.rejects(v.open({session, cwd: '/v'}), {code: 'lease_required'});
   b.broken = true;
   const before = b.index.owned().length;
-  await assert.rejects(open({lease: 'L'}), {code: 'agent.environment_failed'});
+  await assert.rejects(lent.open({cwd: '/w'}), {code: 'agent.environment_failed'});
   assert.equal(b.index.owned().length, before, 'no empty session is left');
+});
+
+test('a folder is the first that the lease opens, and one that it does not open is refused at its field', async t => {
+  const w = workspace(), a = await app(t, w, 'MAIN', {account: 'self', defaults: {cwd: '/default'}});
+  w.lease('L', 'CALLER', ['MAIN'], ALL); w.lease('N', 'CALLER', ['MAIN'], {delegate: 1}); w.lease('O', 'SOMEBODY', ['MAIN'], ALL); w.lease('E', 'CALLER', ['MAIN'], ALL);
+  const v = await visit(a), folder = async x => (await v.folder(x)).cwd;
+  w.open = {L: ['/default', '/old', '/home/c'], E: ['/home/c']}; w.homes = {L: '/home/c', E: '/home/c'};
+  assert.deepEqual([await folder({lease: 'L', cwd: '/old'}), await folder({lease: 'L', cwd: '/gone'}), await folder({lease: 'L'})], ['/old', '/default', '/default']);
+  assert.equal((await (await visit(a, {lent: 'E'})).folder({})).cwd, '/home/c');
+  w.open.L = []; w.open.N = [];
+  assert.deepEqual([await folder({lease: 'L'}), await folder({lease: 'N'}), await folder({})], ['/tmp', '/tmp', '/tmp']);
+  await assert.rejects(v.folder({lease: 'O'}), {code: 'permission_denied'});
+  await assert.rejects(v.open({lease: 'L', cwd: '/no'}), {code: 'invalid_input', data: {path: '/cwd'}});
+  await assert.rejects(v.open({lease: 'L', cwd: 'relative'}), {code: 'invalid_input', data: {path: '/cwd'}});
+});
+
+test('only the leases of the caller are offered, with what they lack', async t => {
+  const {w, main, profile} = await pair(t);
+  delete w.leases.S;
+  for (const [id, more] of [['good', ALL], ['still', {...ALL, suspended: true}], ['reads', {delegate: 1}], ['kept', {...ALL, delegate: false}]]) for (const to of ['MAIN', 'PROFILE']) w.lease(`${id}-${to}`, 'CALLER', [to], more);
+  w.lease('X', 'SOMEBODY', ['MAIN', 'PROFILE'], ALL);
+  const problems = async a => Object.fromEntries((await (await visit(a)).leases()).map(l => [l.id.split('-')[0], l.problem]));
+  const direct = await problems(main), through = await problems(profile);
+  assert.deepEqual([Object.keys(direct).sort(), direct.good, direct.kept, through.good], [['good', 'kept', 'reads', 'still'], undefined, undefined, undefined]);
+  assert.match(direct.still, /suspended/); assert.match(direct.reads, /run programs/); assert.match(through.kept, /delegat/);
+  w.lease('E', 'CALLER', ['MAIN'], {delegate: 1});
+  const v = await visit(main, {lent: 'E'});
+  assert.match(v.form.lent.problem, /run programs/);
+  await assert.rejects(v.open({cwd: '/tmp'}), {code: 'lease_required'});
 });
 
 test('a terminal of a profile is a terminal of the main APP', async t => {
   const {w, main, profile, backend: b} = await pair(t, {mcp: [{node: 'GH'}], defaults: {effort: 'low'}});
-  const {command, args} = await profile.agent.openTerminal('agent.terminal', {lease: 'S', instructions: 'I'}, {call: {from: 'CALLER', lease: null}});
-  assert.deepEqual([command, args.slice(0, 5), args.at(-1)], ['pappai', ['--as', 'P1', 'call', 'MAIN', 'account.terminal'], '--tty']);
+  Object.assign(w.leases.S, ALL); w.lease('E', 'CALLER', ['PROFILE'], ALL); w.lease('M', 'CALLER', ['MAIN'], ALL);
+  await main.call('agent.session.create', {lease: 'M'});
+  const through = {call: {from: 'MAIN', lease: 'P1', holder: 'PROFILE'}};
+  const follow = async ({command, args}) => {
+    assert.deepEqual([command, args.slice(0, 5), args.at(-1)], ['pappai', ['--as', 'P1', 'call', 'MAIN', 'account.terminal'], '--tty']);
+    const body = JSON.parse(args[5]);
+    await (await main.agent.openTerminal('account.terminal', body, through)).open({});
+    return body;
+  };
+  const v = await visit(profile);
+  assert.deepEqual((await v.list({})).sessions, []);
+  const body = await follow(await v.open({lease: 'S', cwd: '/w', instructions: 'I'}));
   assert.deepEqual(w.leases.S.to, ['PROFILE', 'MAIN']);
-  const body = JSON.parse(args[5]), through = {call: {from: 'MAIN', lease: 'P1', holder: 'PROFILE'}};
-  assert.deepEqual([body.userLease, body.settings.effort, body.settings.instructions, body.mcp], ['S', 'low', 'I', [{node: 'GH'}]]);
-  const opened = await main.agent.openTerminal('account.terminal', body, through);
-  assert.equal(b.windows[0].row.owner, 'P1');
-  assert.deepEqual(b.windows[0].access.mcp, [{node: 'GH'}]);
-  const again = await profile.agent.openTerminal('agent.terminal', {session: opened.args[0]}, {call: {from: 'CALLER', lease: null}});
-  await main.agent.openTerminal('account.terminal', JSON.parse(again.args[5]), through);
-  await assert.rejects(main.agent.openTerminal('account.terminal', body, {call: {from: 'X', lease: null}}), {code: 'permission_denied'});
-  w.lease('M', 'CALLER', ['MAIN']);
-  const {session} = await main.call('agent.session.create', {lease: 'M'});
-  await assert.rejects(main.agent.openTerminal('account.terminal', {session}, through), {code: 'agent.session_not_found'});
+  assert.deepEqual([body.userLease, body.settings.effort, body.settings.instructions, body.settings.cwd, body.mcp], ['S', 'low', 'I', '/w', [{node: 'GH'}]]);
+  assert.deepEqual([b.windows[0].row.owner, b.windows[0].row.lessor, b.windows[0].access.mcp], ['P1', 'CALLER', [{node: 'GH'}]]);
+  const {sessions: [row]} = await v.list({});
+  assert.deepEqual(row.lease, {id: 'S', name: 'S', lessorName: 'CALLER'});
+  await follow(await v.open({session: row.session}));
+
+  const lent = await visit(profile, {lent: 'E'});
+  const opened = await follow(await lent.open({cwd: '/w'}));
+  assert.deepEqual([opened.windowLease, opened.userLease, w.leases.E.to], ['E', undefined, ['PROFILE', 'MAIN']]);
+  const {session, lease, lessor, owner} = b.windows.at(-1).row;
+  assert.deepEqual([b.windows.at(-1).lent, lease, owner], ['E', null, 'P1']);
+  await follow(await lent.open({session, cwd: '/v'}));
+  assert.deepEqual([b.windows.at(-1).lent, b.windows.at(-1).cwd], ['E', '/v']);
+  await lent.remove({session});
+  assert.equal((await lent.list({})).sessions.length, 1);
+
+  const refused = async (input, code, call = through) => assert.rejects(async () => (await main.agent.openTerminal('account.terminal', input, call)).open({}), {code});
+  await refused(body, 'permission_denied', {call: {from: 'X', lease: null}});
+  w.lease('F', 'SOMEBODY', ['MAIN'], ALL);
+  await refused({windowLease: 'F'}, 'permission_denied');
+  await refused({windowLease: 'E', userLease: 'S'}, 'invalid_input');
+  await refused({}, 'lease_required');
+  await refused({session: b.index.owned().find(r => r.owner === null)?.session ?? 'none'}, 'agent.session_not_found');
+});
+
+test('a form that cannot work says so before it opens', async t => {
+  await assert.rejects(visit(await app(t, workspace(), 'A')), {code: 'unconfigured'});
+  const {w, profile} = await pair(t);
+  w.leases.P1.suspended = true;
+  for (const c of w.connections) c.close();
+  await tick();
+  await assert.rejects(visit(profile), {code: 'account_unavailable'});
 });

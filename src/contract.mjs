@@ -81,8 +81,8 @@ With \`"account": "self"\` this APP signs in and holds the sessions. With \`"acc
 
 /**
  * The features that every agent APP declares; the APP adds its sign-in.
- * @param {{title: string, handler?: string, imagegen?: boolean, terminal?: string}} options title: the name of the agent for people; imagegen: it can draw;
- *   terminal: the handler for its own program on a terminal, a process for each call
+ * @param {{title: string, handler?: string, imagegen?: boolean, terminal?: {name: string, handler: string}}} options title: the name of the agent for people; imagegen: it can draw;
+ *   terminal: its own program on a terminal: the name of the method and the handler, a process for each call
  */
 export function agentFeatures({title, handler = 'main', imagegen = false, terminal}) {
   const method = ([description, properties, required, extra], change = x => x) =>
@@ -93,11 +93,12 @@ export function agentFeatures({title, handler = 'main', imagegen = false, termin
     return object({...properties, ...(asks ? {callers: describe({type: ['array', 'null'], items: string}, 'For whom the profile asks; null for all its sessions.')} : {}), ...(own ? {userLease: string, strict} : {}), ...(entry[4] ? {mcpLease: string, mcp, pappai: boolean, ...(imagegen ? {imagegen: boolean} : {})} : {})},
       [...(schema.required ?? []).map(n => n === 'lease' ? 'userLease' : n), ...(asks ? ['callers'] : [])]);
   });
-  const program = [`Open a session in the terminal program of ${title}, or a new one with \`lease\`. The other fields are for a new session.`,
-    {session, lease, title: string, model: string, effort: string, instructions: settingFields.instructions, cwd: settingFields.cwd, strict}, [], {streams: {terminal: 'required'}, timeoutMs: null}, 'start'];
+  const LEND = 'The files, rights and processes of the agent while this window is open. Without it only sessions with a lease of their own can run.';
+  const tty = {handler: terminal?.handler, streams: {terminal: 'required'}, timeoutMs: null};
   const onTerminal = !terminal ? {} : {
-    'agent.terminal': {...method(program), handler: terminal},
-    'account.terminal': {...twin([program[0], {session, lease, title: string, settings, strict}, [], program[3], 'start']), handler: terminal},
+    [terminal.name]: {...method([`Work with ${title} in a terminal: choose a session or start a new one.`, {}, []]), ...tty, lease: LEND},
+    'account.terminal': {...twin(['Open the terminal program of a profile.', {session, lease, settings, strict, cwd: settingFields.cwd,
+      windowLease: describe(string, 'The lease of the window, for a session without a lease of its own.')}, [], {}, 'start']), ...tty},
   };
   const event = ([description, properties]) => ({type: 'event', description, schema: {data: open(properties)}});
   const features = {
