@@ -1,6 +1,7 @@
 // An agent APP: agent.* for its users and account.* for the profiles of its account. The provider supplies a backend with
 // the account and its sessions; a profile has none and works through the lease of the main APP.
 import { connect } from 'node:net';
+import { isDeepStrictEqual } from 'node:util';
 import { checkAccount, McpLease } from './access.mjs';
 import { parseSize, sessionSettings } from './config.mjs';
 import { callersOf, checkLease } from './lease.mjs';
@@ -203,9 +204,15 @@ export function createAgent({runtime, self, config, provider, startBackend, conn
   async function terminal(method, input, {call}) {
     if (method !== 'account.terminal') {
       if (!mode()) throw new MethodError('unconfigured', 'This APP has no account yet: sign in, or set `account` with agent.config.set');
-      const passes = mode() === 'lease';
+      const passes = mode() === 'lease', {account: before} = settings();
       if (passes) await link.peer; else await local();
-      return createVisit({runtime, self, call, title: provider.title, cwd: settings().defaults.cwd, passes, account: (passes ? accountThere : accountHere)(call), ...(findFolder ? {find: findFolder} : {})});
+      // The configuration may change while the form is open.
+      const here = (passes ? accountThere : accountHere)(call);
+      const guarded = Object.fromEntries(Object.entries(here).map(([name, run]) => [name, async (...args) => {
+        if (stopped || !isDeepStrictEqual(settings().account, before)) throw new MethodError('account_unavailable', 'The account of this APP has changed: start the method again');
+        return run(...args);
+      }]));
+      return createVisit({runtime, self, call, title: provider.title, cwd: settings().defaults.cwd, passes, account: guarded, ...(findFolder ? {find: findFolder} : {})});
     }
     const {userLease, windowLease, mcpLease: own, mcp = [], pappai = false, imagegen = false, strict = false, ...what} = input;
     if (userLease !== undefined && windowLease !== undefined) throw new MethodError('invalid_input', 'Give `userLease` or `windowLease`', {path: '/windowLease'});

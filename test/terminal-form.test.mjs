@@ -33,7 +33,7 @@ async function world(t, {lent = {}, sessions = [], leases = [], folder = async (
 test('without sessions the form offers a new one, with the folder filled in', async t => {
   const w = await world(t);
   await w.see('There are no sessions yet');
-  await w.press('first');
+  await w.key('enter');
   const f = await w.see('/home/ann');
   assert.match(f, /works with your permissions while this window is open/);
   assert.ok(!w.has('lease') && !f.includes('Save'));
@@ -52,7 +52,7 @@ test('without sessions the form offers a new one, with the folder filled in', as
 test('a session without a lease of its own opens with what the call lends, in the folder that it had', async t => {
   const w = await world(t, {sessions: [row('A', {cwd: '/old'})]});
   assert.match(await w.see('Title A'), /5 min ago · no lease of its own · \/old/);
-  await w.press('session:A');
+  await w.key('enter');
   await w.until(() => w.shell.ui.focused().key === 'open:A');
   assert.deepEqual(w.of('folder').at(-1), {cwd: '/old'});
   await w.press('open:A');
@@ -103,6 +103,17 @@ test('a new session on a lease: the binding is announced, and the folder follows
   assert.deepEqual(w.of('open'), [{lease: 'L2', cwd: '/typed'}]);
 });
 
+test('the leases that come late get the focus', async t => {
+  const gate = Promise.withResolvers(), leases = [];
+  const w = await world(t, {lent: null, leases: gate.promise.then(() => leases)});
+  await w.see('There are no sessions yet');
+  await w.key('enter');
+  await w.see('Reading the leases');
+  leases.push({id: 'L1', name: 'one'}); gate.resolve();
+  await w.see('one');
+  assert.equal(w.shell.ui.focused().key, 'lease');
+});
+
 test('without leases the form says what to do', async t => {
   const w = await world(t, {lent: null});
   await w.press('nav:new');
@@ -122,6 +133,14 @@ test('a folder that does not open is an error of its field, and nothing typed is
   await w.press('start');
   await w.until(() => w.of('close').length);
   assert.deepEqual(w.of('open').at(-1), {instructions: 'KEEP', cwd: '/good'});
+});
+
+test('a list that cannot be read after the program is shown with its error', async t => {
+  const w = await world(t, {run: async (_, w) => { w.broken = true; }});
+  await w.press('nav:new'); await w.see('/home/ann');
+  await w.press('start');
+  await w.see('The account is away');
+  assert.equal(w.shell.page, 'sessions');
 });
 
 test('one press opens one window, and its warnings are read before it', async t => {

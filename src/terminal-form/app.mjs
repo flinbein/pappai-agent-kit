@@ -45,6 +45,9 @@ export function openForm(renderer, {form, api, run, onExit, searchMs = 250}) {
 
   // ---- Requests
 
+  /** A page that had nothing to choose has the focus in the navigation; it goes to what has come. */
+  const arrive = key => shell.refresh(shell.ui.ring.some(e => !e.key.startsWith('nav:')) ? undefined : key);
+
   async function load({more = false} = {}) {
     const n = ++list.asked;
     try {
@@ -53,14 +56,14 @@ export function openForm(renderer, {form, api, run, onExit, searchMs = 250}) {
       Object.assign(list, {sessions: more ? [...list.sessions, ...sessions] : sessions, cursor, error: null});
     } catch (e) { if (n !== list.asked) return; list.error = e.message; list.sessions ??= []; }
     if (!list.sessions.some(s => s.session === selected)) selected = null;
-    shell.refresh();
+    arrive(shell.page === 'sessions' && list.sessions.length ? `session:${list.sessions[0].session}` : '');
   }
 
   async function loadLeases() {
     try { leases = await api.leases(); leasesError = null; } catch (e) { leases = []; leasesError = e.message; }
     const usable = leases.filter(l => !l.problem);
     if (lease === null && usable.length === 1) choose(usable[0].id);
-    shell.refresh();
+    arrive('');
   }
   function choose(id) {
     lease = id;
@@ -96,7 +99,8 @@ export function openForm(renderer, {form, api, run, onExit, searchMs = 250}) {
     else folders.delete(key);
     await load();
     // A new session is the last used one.
-    if (key === 'new' && list.sessions.length) select(list.sessions[0]); else if (selected === key && list.sessions.length) select(list.sessions.find(s => s.session === key));
+    const used = key === 'new' && !list.error ? list.sessions[0] : list.sessions.find(s => s.session === key);
+    if (used) select(used); else if (shell.page !== 'sessions') shell.go('sessions', '');
   }
 
   async function remove(s) {

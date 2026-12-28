@@ -410,6 +410,14 @@ test('a terminal of a profile is a terminal of the main APP', async t => {
   await refused({session: b.index.owned().find(r => r.owner === null)?.session ?? 'none'}, 'agent.session_not_found');
 });
 
+test('an open form does not outlive the account of its APP', async t => {
+  const w = workspace(), a = await app(t, w, 'MAIN', {account: 'self'}), v = await visit(a);
+  w.lease('P1', 'OTHER', ['MAIN']);
+  await a.call('agent.config.set', {config: {account: {lease: 'P1'}}});
+  for (const work of [() => v.list({}), () => v.remove({session: 'S'}), () => v.open({session: 'S'})]) await assert.rejects(work, {code: 'account_unavailable'});
+  assert.equal(a.local.length, 1, 'nothing starts again');
+});
+
 test('a form that cannot work says so before it opens', async t => {
   await assert.rejects(visit(await app(t, workspace(), 'A')), {code: 'unconfigured'});
   const {w, profile} = await pair(t);
