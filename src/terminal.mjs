@@ -32,9 +32,10 @@ export async function serveTerminals({agent, socketPath = TERMINAL_SOCKET, log =
     const open = async (number, what) => {
       await end();
       if (gone) return;
-      const {command, args, warnings = [], ended, close} = await visit.open(what);
+      const {command, args, warnings = [], ended, close, discard} = await visit.open(what);
       const mine = window = {close};
-      if (gone) return end();
+      // Nobody has seen a session that was made for this window.
+      if (gone) { await end(); await discard?.().catch(e => log(`an empty session stays: ${e.message}`)); return; }
       void ended?.then(() => { if (window === mine) send({ended: number}); });
       return {command, args, warnings};
     };

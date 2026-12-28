@@ -174,7 +174,7 @@ export function createAgent({runtime, self, config, provider, startBackend, conn
     try {
       const {warnings = [], ...opened} = await backend.openTerminal({row, access: accessOf(row, who.owner === null, who.access), ...(row.lease ? {} : {lent, cwd})});
       const missing = (row.state.mcp ?? []).filter(m => !m.ok).map(({node, error}) => `The MCP connection ${node} is not available: ${error.hint ?? error.code}`);
-      return {...opened, warnings: [...missing, ...warnings]};
+      return {...opened, warnings: [...missing, ...warnings], ...(fresh ? {discard: () => sessions.delete(row)} : {})};
     } catch (e) { if (fresh) await sessions.delete(row).catch(() => {}); throw e; }
   }
 

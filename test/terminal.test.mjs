@@ -80,8 +80,10 @@ test('a call that ends while the window opens leaves nothing', async t => {
   await until(() => w.asked.length);
   abort.abort();
   await done;
-  gate.resolve({});
-  await until(() => w.closed === 1);
+  await new Promise(r => setTimeout(r, 100)); // the APP hears of the end
+  let discarded = 0;
+  gate.resolve({discard: async () => { discarded = w.closed; }});
+  await until(() => discarded === 1);
   assert.equal(w.children.length, 0);
 });
 
