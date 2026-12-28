@@ -55,7 +55,7 @@ const EVENTS = {
   'sessions.changed': ['A session was created, updated or deleted.', {session: string, change: {enum: ['created', 'updated', 'deleted']}}],
 };
 
-const doc = title => `This APP runs ${title} sessions for people and other APPs. The agent never has more rights than the lease of its session.
+const doc = (title, terminal) => `This APP runs ${title} sessions for people and other APPs. The agent never has more rights than the lease of its session.
 
 ## Work with sessions
 
@@ -69,7 +69,9 @@ A session belongs to whoever gave its lease: \`agent.session.*\` and the events 
 
 ## Account
 
-With \`"account": "self"\` this APP signs in and holds the sessions. With \`"account": {"lease": "LEASE_ID"}\` it is a profile: it has MCP connections, defaults and callers of its own and uses the account of another APP, the main one. For a profile the owner of the main APP creates the lease with \`$.new.lease\` on \`MAIN_APP/+\`: \`{"name": "profile", "to": ["PROFILE_APP"], "rpc": [{"node": "MAIN_APP", "methods": "account.**", "events": ["agent.status.changed", "account.**"]}]}\`.
+With \`"account": "self"\` this APP signs in and holds the sessions. With \`"account": {"lease": "LEASE_ID"}\` it is a profile: it has MCP connections, defaults and callers of its own and uses the account of another APP, the main one. ${terminal ? `Both are set in the terminal, \`${terminal.name}\`, on the page Account: sign in to the main APP and share its account with the profile, then choose that account in the profile.
+
+Without a terminal` : 'For a profile'} the owner of the main APP creates the lease with \`$.new.lease\` on \`MAIN_APP/+\`: \`{"name": "profile", "to": ["PROFILE_APP"], "rpc": [{"node": "MAIN_APP", "methods": "account.**", "events": ["agent.status.changed", "account.**"]}]}\`.
 
 | Who | Needs the permission |
 | --- | --- |
@@ -77,7 +79,11 @@ With \`"account": "self"\` this APP signs in and holds the sessions. With \`"acc
 | A profile | \`{"node": "MAIN_APP", "lease": true}\` |
 | An APP with \`mcp\` in its configuration | \`{"node": "MCP_APP", "methods": "mcp.use"}\` for each connection. The lease of a session does not need it |
 
-\`agent.status\` names what is missing.`;
+\`agent.status\` names what is missing.${terminal ? `
+
+## Who may change the settings
+
+Whoever may call \`${terminal.name}\` may also change the settings, sign out, share the account and delete every session of this APP. Give other people a profile of their own instead.` : ''}`;
 
 /**
  * The features that every agent APP declares; the APP adds its sign-in.
@@ -96,21 +102,25 @@ export function agentFeatures({title, handler = 'main', imagegen = false, termin
   const LEND = 'The files, rights and processes of the agent while this window is open. Without it only sessions with a lease of their own can run.';
   const tty = {handler: terminal?.handler, streams: {terminal: 'required'}, timeoutMs: null};
   const onTerminal = !terminal ? {} : {
-    [terminal.name]: {...method([`Work with ${title} in a terminal: choose a session or start a new one.`, {}, []]), ...tty, lease: LEND},
+    [terminal.name]: {...method([`Open ${title} in a terminal: the sessions, the account, the connections and the settings.`, {}, []]), ...tty, lease: LEND},
     'account.terminal': {...twin(['Open the terminal program of a profile.', {session, lease, settings, strict, cwd: settingFields.cwd,
       windowLease: describe(string, 'The lease of the window, for a session without a lease of its own.')}, [], {}, 'start']), ...tty},
   };
   const event = ([description, properties]) => ({type: 'event', description, schema: {data: open(properties)}});
   const features = {
-    agent: {type: 'document', description: `How to use ${title} sessions, and the permissions they need.`, doc: doc(title)},
+    agent: {type: 'document', description: `How to use ${title} sessions, and the permissions they need.`, doc: doc(title, terminal)},
     'agent.status': method(['Read the state of the account, the MCP connections and the configuration.', {}, [], {readOnly: true}]),
     'agent.config.get': method(['Read the configuration.', {}, [], {readOnly: true}]),
     'agent.config.set': method(['Replace the configuration; answers with warnings about missing permissions.', {config: config(imagegen ? {imagegen: describe(boolean, 'Let the agents of this APP generate images, and serve the method for it. True by default.')} : {}), baseVersion: {type: 'integer', minimum: 0}, strict: describe(boolean, 'Refuse a configuration that would give warnings.')}, ['config'], {}]),
+    'agent.models': method(['List the models of the account and their efforts.', {}, [], {readOnly: true}]),
     'agent.execute': method(EXECUTE),
+    'agent.session': {type: 'document', description: 'Sessions: create them, send messages, read the history.', doc: `How to begin is in the document \`agent\`.`},
     'agent.status.changed': event(['The account, the configuration or an MCP connection changed.', {status: open()}]),
     ...onTerminal,
     account: {type: 'document', description: 'For profiles only: the account of this APP, used through a lease.', doc: 'Profiles call these methods through the lease that the owner of this APP gave them. Everybody else uses `agent.*`.'},
     'account.status': method(['Read the state of the account.', {}, [], {readOnly: true}]),
+    'account.models': method(['List the models of the account.', {}, [], {readOnly: true}]),
+    'account.session': {type: 'document', description: 'For profiles only: their sessions.', doc: 'The same as `agent.session.*`, called by a profile through the lease of this account.'},
     'account.execute': twin(EXECUTE),
   };
   for (const [name, entry] of Object.entries(SESSION)) {

@@ -3,7 +3,7 @@ import test from 'node:test';
 import { agentFeatures } from '../src/contract.mjs';
 
 const features = agentFeatures({provider: 'codex', title: 'Codex'});
-const READS = ['agent.status', 'agent.config.get', 'agent.session.list', 'agent.session.get', 'agent.session.history', 'agent.session.turn.get'];
+const READS = ['agent.status', 'agent.config.get', 'agent.models', 'agent.session.list', 'agent.session.get', 'agent.session.history', 'agent.session.turn.get'];
 
 test('methods that read are marked, the others are not', () => {
   const marked = Object.keys(features).filter(n => n.startsWith('agent.') && features[n].readOnly);
@@ -56,4 +56,14 @@ test('schemas are closed, every feature is described in one line', () => {
     assert.ok(f.description && !f.description.includes('\n'), name);
     if (f.type === 'method') assert.equal(f.schema.input.additionalProperties, false, name);
   }
+});
+
+test('the methods of sessions have a group of their own', () => {
+  for (const n of ['agent', 'agent.session', 'account', 'account.session']) assert.equal(features[n].type, 'document', n);
+});
+
+test('the manual names the terminal only where there is one', () => {
+  const f = agentFeatures({title: 'Codex', terminal: {name: 'codex.terminal', handler: 'tty'}});
+  assert.match(f.agent.doc, /`codex\.terminal`, on the page Account[\s\S]*Whoever may call `codex\.terminal`/);
+  assert.ok(!features.agent.doc.includes('terminal'));
 });

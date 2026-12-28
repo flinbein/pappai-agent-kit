@@ -1,8 +1,8 @@
 // An agent APP: agent.* for its users and account.* for the profiles of its account. The provider supplies a backend with
 // the account and its sessions; a profile has none and works through the lease of the main APP.
 import { connect } from 'node:net';
-import { isDeepStrictEqual } from 'node:util';
 import { checkAccount, McpLease } from './access.mjs';
+import { createCenter } from './center.mjs';
 import { parseSize, sessionSettings } from './config.mjs';
 import { callersOf, checkLease } from './lease.mjs';
 import { MethodError, createPeer } from './runtime.mjs';
@@ -50,7 +50,8 @@ async function answerText(output, {call, stdout}) {
  * @param {{name: string, title: string, version: string, imagegen?: boolean}} options.provider imagegen: its sessions can draw when the configuration allows it
  * @param {(lease: string, folders: string[]) => Promise<string | null>} [options.findFolder] of visit.mjs, for tests
  * @param {(publish: (of: {owner: string | null, lessor: string | null}, name: string, data: object) => void, limits: () => {maxSessionSize: number, maxActiveTurns: number, unboundDays: number}) => Promise<object>} options.startBackend
- *   gives {status(), index, reads: {list, get, history, turn}, sessions, openTerminal?({row, access, lent?, cwd?}), stop({finish})}; finish: the turns end now, because this APP goes on without the account
+ *   gives {status(), index, reads: {list, get, history, turn}, sessions, openTerminal?({row, access, lent?, cwd?}), account?: {signIn, status(), start(), cancel(), logout()}, models?(), stop({finish})};
+ *   account.signIn: null, or {url, userCode, expiresAt} while a sign-in waits, or {error} after one that failed; finish: the turns end now, because this APP goes on without the account
  */
 export function createAgent({runtime, self, config, provider, startBackend, connectLease: open = connectLease, findFolder, delays = [250, 1000, 5000, 15000], log = m => console.error(m)}) {
   const mcpLease = new McpLease(runtime, self);
@@ -71,6 +72,7 @@ export function createAgent({runtime, self, config, provider, startBackend, conn
 
   // ---- The account of another APP
 
+  const unconfigured = () => new MethodError('unconfigured', 'This APP has no account yet: sign in, or set `account` with agent.config.set');
   const accountError = state => new MethodError('account_unavailable', `The account is not available: ${state}. ${HINTS[state]}`, {state});
   const stateOf = e => ({'pappai.not_found': 'lease_missing', 'pappai.permission_denied': 'lease_missing', 'pappai.lease_revoked': 'lease_missing', 'pappai.invalid_input': 'lease_missing'})[e.code] ?? 'main_unreachable';
   /** The lease of the main APP: {main} or {state} when it cannot be used. */
@@ -162,6 +164,11 @@ export function createAgent({runtime, self, config, provider, startBackend, conn
     return checkAccount(runtime, {call, ...leases, self});
   };
 
+  const asProfile = ({call}) => {
+    if (mode() !== 'self') throw new MethodError('account_not_local', 'This APP has no account of its own');
+    if (!call.lease) throw new MethodError('permission_denied', 'These methods work only through the lease of a profile');
+  };
+
   const accessOf = (row, direct, access) => direct && row.owner !== null ? row.state.access ?? {...access, mcpLease: null, mcp: []} : access;
 
   /** A window of the provider's own program on a session, or on a new one. lent: the lease of the window, for sessions without their own. */
@@ -203,16 +210,17 @@ export function createAgent({runtime, self, config, provider, startBackend, conn
   /** A call on a terminal: {open}, and for a form also what it asks. */
   async function terminal(method, input, {call}) {
     if (method !== 'account.terminal') {
-      if (!mode()) throw new MethodError('unconfigured', 'This APP has no account yet: sign in, or set `account` with agent.config.set');
-      const passes = mode() === 'lease', {account: before} = settings();
-      if (passes) await link.peer; else await local();
-      // The configuration may change while the form is open.
-      const here = (passes ? accountThere : accountHere)(call);
-      const guarded = Object.fromEntries(Object.entries(here).map(([name, run]) => [name, async (...args) => {
-        if (stopped || !isDeepStrictEqual(settings().account, before)) throw new MethodError('account_unavailable', 'The account of this APP has changed: start the method again');
-        return run(...args);
-      }]));
-      return createVisit({runtime, self, call, title: provider.title, cwd: settings().defaults.cwd, passes, account: guarded, ...(findFolder ? {find: findFolder} : {})});
+      // The form opens without an account too, since it is where one signs in, and the account may change while it is open.
+      const now = () => {
+        if (stopped) throw accountError('main_unreachable');
+        if (!mode()) throw unconfigured();
+        if (mode() === 'self') return accountHere(call);
+        if (!link) throw accountError('main_unreachable');
+        return accountThere(call);
+      };
+      const visit = await createVisit({runtime, self, call, title: provider.title, cwd: () => settings().defaults.cwd, passes: () => mode() === 'lease',
+        account: {list: async x => now().list(x), remove: async x => now().remove(x), open: async x => now().open(x)}, ...(findFolder ? {find: findFolder} : {})});
+      return {...createCenter({runtime, self, call, title: provider.title, connect: open, lent: visit.lends, agent: central}), ...visit};
     }
     const {userLease, windowLease, mcpLease: own, mcp = [], pappai = false, imagegen = false, strict = false, ...what} = input;
     if (userLease !== undefined && windowLease !== undefined) throw new MethodError('invalid_input', 'Give `userLease` or `windowLease`', {path: '/windowLease'});
@@ -250,7 +258,7 @@ export function createAgent({runtime, self, config, provider, startBackend, conn
 
   const TEXT_IN = new Set(['session.send', 'session.run', 'execute']), TEXT_OUT = new Set(['session.handoff', 'execute']);
   const user = name => async (input, ctx) => {
-    if (!mode()) throw new MethodError('unconfigured', 'This APP has no account yet: sign in, or set `account` with agent.config.set');
+    if (!mode()) throw unconfigured();
     const text = TEXT_IN.has(name) ? await readInput(input, ctx) : undefined;
     let result;
     if (mode() === 'lease') result = await remote(name, input, ctx, text);
@@ -291,6 +299,11 @@ export function createAgent({runtime, self, config, provider, startBackend, conn
     const [state, mcp] = await Promise.all([accountState(c), mcpStates(c.mcp)]);
     return {provider: {name: provider.name, version: provider.version}, account: state, mcp, pappai: c.pappai, ...draws(c.imagegen), configVersion: version};
   }
+  /** The rule that this APP lacks to use its account, or null. */
+  async function accountRule({account: a}, main) {
+    const [action, rule] = a === 'self' ? [{type: 'network'}, {network: true}] : main ? [{type: 'lease', node: main}, {node: main, lease: true}] : [];
+    return !action || await runtime.check(action).catch(() => false) ? null : rule;
+  }
   async function warningsOf(c) {
     const warnings = [], warn = (field, code, hint) => warnings.push({field, code, hint});
     if (typeof c.account === 'object') {
@@ -299,9 +312,10 @@ export function createAgent({runtime, self, config, provider, startBackend, conn
       else {
         const found = await accountState(c);
         if (HINTS[found.state]) warn('/account', found.state, HINTS[found.state]); else if (found.state === 'error') warn('/account', 'error', found.hint);
-        if (!await runtime.check({type: 'lease', node: main}).catch(() => false)) warn('/account', 'permission_denied', permission({node: main, lease: true}));
+        const lacks = await accountRule(c, main);
+        if (lacks) warn('/account', 'permission_denied', permission(lacks));
       }
-    } else if (c.account === 'self' && !await runtime.check({type: 'network'}).catch(() => false)) warn('/account', 'permission_denied', permission({network: true}));
+    } else { const lacks = await accountRule(c); if (lacks) warn('/account', 'permission_denied', permission(lacks)); }
     (await mcpStates(c.mcp)).forEach((m, i) => { if (m.state !== 'ok') warn(`/mcp/${i}`, m.state, m.hint); });
     return warnings;
   }
@@ -312,28 +326,69 @@ export function createAgent({runtime, self, config, provider, startBackend, conn
   const apply = () => applying = applying.then(async () => {
     const {account: a} = settings(), lease = typeof a === 'object' ? a.lease : null;
     if (link && link.lease !== lease) { link.close(); link = null; }
-    if (lease && !link) { link = new Link(lease); await link.keep(); }
-    if (lease) await stopLocal();
+    // An account that is only being signed in to stays while the rest of the configuration changes.
+    if (lease && !link) { link = new Link(lease); await link.keep(); await stopLocal(); }
     if (a === 'self') await local().catch(e => log(`the account did not start: ${e.message}`));
   });
+
+  async function setConfig({config: next, baseVersion, strict = false}) {
+    const warnings = await warningsOf(config.validate(next));
+    if (strict && warnings.length) throw new MethodError('invalid_config', warnings.map(w => `${w.field}: ${w.hint}`).join('; '), {warnings});
+    const {version} = await config.set({config: next, baseVersion});
+    await apply();
+    void statusChanged();
+    return {version, warnings};
+  }
+  const models = async () => ({models: await (await local()).models?.() ?? []});
+  async function signedIn() {
+    if (mode() !== 'self') { await config.set({config: c => ({...c, account: 'self'})}); await apply(); }
+    await statusChanged();
+  }
+
+  /** What the form does with the APP itself. */
+  const central = {
+    status, config: () => config.get(), save: setConfig,
+    needs: (rule, run) => named(rule, run),
+    async problem() {
+      const {account: a} = settings(), {main, state} = typeof a === 'object' ? await readLease1(a.lease) : {}, lacks = state ? null : await accountRule({account: a}, main);
+      return lacks && permission(lacks);
+    },
+    accountOf: lease => accountState({account: {lease}}),
+    async use(lease) {
+      const {version} = await config.set({config: ({limits: _, ...c}) => ({...c, account: {lease}})});
+      await apply();
+      void statusChanged();
+      return {version};
+    },
+    pending: async () => backend ? (await backend.catch(() => null))?.account?.signIn ?? null : null,
+    async signIn() {
+      const {account: own} = await local();
+      if (!own) throw new MethodError('not_supported', `${provider.title} cannot sign in here`);
+      // A profile may have signed in before it became one.
+      if ((await own.status()).state === 'ok') { await signedIn(); return {signedIn: true}; }
+      return own.start();
+    },
+    async cancelSignIn() {
+      if (!backend) return;
+      await (await backend).account?.cancel();
+      // It was started for the sign-in only.
+      if (mode() !== 'self') await stopLocal();
+    },
+    async signOut() {
+      if (mode() !== 'self') throw new MethodError('not_logged_in', 'This APP is not signed in itself');
+      await (await local()).account.logout();
+    },
+    models: async () => (mode() === 'lease' ? link ? await link.call('account.models', {}) : {models: []} : mode() ? await models() : {models: []}).models,
+  };
 
   const names = ['session.create', 'session.list', 'session.get', 'session.history', 'session.send', 'session.run', 'session.interrupt', 'session.turn.get', 'session.rename', 'session.settings.set', 'session.fork', 'session.handoff', 'session.delete', 'execute'];
   const methods = {
     'agent.status': status,
     'agent.config.get': async () => { const {config: c, version} = config.get(); return {config: c, version}; },
-    'agent.config.set': async ({config: next, baseVersion, strict = false}) => {
-      const warnings = await warningsOf(config.validate(next));
-      if (strict && warnings.length) throw new MethodError('invalid_config', warnings.map(w => `${w.field}: ${w.hint}`).join('; '), {warnings});
-      const {version} = await config.set({config: next, baseVersion});
-      await apply();
-      void statusChanged();
-      return {version, warnings};
-    },
-    'account.status': async (_, {call}) => {
-      if (mode() !== 'self') throw new MethodError('account_not_local', 'This APP has no account of its own');
-      if (!call.lease) throw new MethodError('permission_denied', 'These methods work only through the lease of a profile');
-      return (await local()).status();
-    },
+    'agent.config.set': setConfig,
+    'agent.models': async () => { if (!mode()) throw unconfigured(); return {models: await central.models()}; },
+    'account.status': async (_, ctx) => { asProfile(ctx); return (await local()).status(); },
+    'account.models': async (_, ctx) => { asProfile(ctx); return models(); },
     ...Object.fromEntries(names.flatMap(n => [[`agent.${n}`, user(n)], [`account.${n}`, account(n)]])),
   };
 
@@ -360,10 +415,7 @@ export function createAgent({runtime, self, config, provider, startBackend, conn
       const result = await start(await local());
       return mode() === 'lease' ? {...result, warnings: ['After the sign-in this APP uses its own account. The sessions made so far stay with the main APP and are no longer seen here.']} : result;
     },
-    async signedIn() {
-      if (mode() !== 'self') { await config.set({config: c => ({...c, account: 'self'})}); await apply(); }
-      await statusChanged();
-    },
+    signedIn,
     onEvent({name, data}) {
       const lease = data?.lease;
       if (!lease || !name.startsWith('pappai.lease.')) return;

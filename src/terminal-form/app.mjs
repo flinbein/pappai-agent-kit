@@ -1,5 +1,7 @@
-// The form of a terminal method: the sessions of the APP and a new one. What the user chose is opened by run().
+// The form of a terminal method: the sessions of the APP, a new one, and the pages about the APP itself. A session that the user
+// chose is opened by run().
 import { openShell } from '@flinbein/pappai-tui/shell';
+import { createCenterPages } from './center.mjs';
 
 // Titles and names are not trusted to be one clean line.
 const clean = text => text.replace(/[\0-\x1f\x7f-\x9f]+/g, ' ').trim().slice(0, 200);
@@ -16,12 +18,13 @@ function ago(time, now) {
 /**
  * @param {import('@opentui/core').CliRenderer} renderer
  * @param {object} options
- * @param {{title: string, lent: null | {problem?: string}}} options.form lent: whether the call lends anything, and what it lacks
- * @param {{list: Function, leases: Function, folder: Function, remove: Function, open: Function}} options.api of visit.mjs, through the socket
+ * @param {{title: string, self: string, lent: null | {problem?: string}}} options.form lent: whether the call lends anything, and what it lacks
+ * @param {Record<string, Function>} options.api of visit.mjs and center.mjs, through the socket
  * @param {(window: object) => Promise<void>} options.run runs the program while the form is away
  */
-export function openForm(renderer, {form, api, run, onExit, searchMs = 250}) {
-  const {lent} = form, lends = lent !== null && !lent.problem;
+export function openForm(renderer, {form, api, run, onExit, searchMs = 250, pollMs}) {
+  // An APP that becomes a profile needs more of the lease.
+  let {lent} = form, lends = lent !== null && !lent.problem;
   const list = {sessions: null, cursor: undefined, search: '', error: null, asked: 0}, folders = new Map();
   let selected = null, leases = null, leasesError = null, lease = null, instructions = '', opening = false, searching;
 
@@ -40,7 +43,7 @@ export function openForm(renderer, {form, api, run, onExit, searchMs = 250}) {
   }
   const folderField = (ui, parent, key) => {
     const f = folderOf(key);
-    ui.input(parent, {key: `folder:${key}`, label: 'Folder', value: f.value, placeholder: 'Looking for it…', onInput: v => { f.value = v; f.typed = true; }});
+    ui.lookup(parent, {key: `folder:${key}`, label: 'Folder', value: f.value, placeholder: 'Looking for it…', onInput: v => { f.value = v; f.typed = true; }, browse: () => center.browseFolders(() => key === 'new' && !lends ? lease : null)(f.value)});
   };
 
   // ---- Requests
@@ -54,7 +57,7 @@ export function openForm(renderer, {form, api, run, onExit, searchMs = 250}) {
       const {sessions, cursor} = await api.list({...(list.search ? {search: list.search} : {}), ...(more ? {cursor: list.cursor} : {})});
       if (n !== list.asked) return;
       Object.assign(list, {sessions: more ? [...list.sessions, ...sessions] : sessions, cursor, error: null});
-    } catch (e) { if (n !== list.asked) return; list.error = e.message; list.sessions ??= []; }
+    } catch (e) { if (n !== list.asked) return; list.error = e.message; list.sessions ??= []; if (center.works()) void center.read(); }
     if (!list.sessions.some(s => s.session === selected)) selected = null;
     arrive(shell.page === 'sessions' && list.sessions.length ? `session:${list.sessions[0].session}` : '');
   }
@@ -120,8 +123,19 @@ export function openForm(renderer, {form, api, run, onExit, searchMs = 250}) {
     if (shell.page === 'sessions') shell.refresh(key); else shell.go('sessions', key);
   }
 
+  /** What is wrong with the account; true when nothing can be done here. */
+  function trouble(ui, page) {
+    const {trouble: t} = center;
+    if (!t) return false;
+    ui.callout(page, 'warn', t.text);
+    ui.button(page, {key: 'toAccount', label: 'Go to Account', kind: 'primary', marginBottom: 1, onPress: () => shell.go('account')});
+    return t.blocks;
+  }
+
   function sessionsPage(ui, page) {
     if (list.sessions === null) { ui.text(page, 'Reading the sessions…'); return; }
+    const blocked = trouble(ui, page);
+    if (blocked && !list.sessions.length && !list.search) return;
     if (list.error) { ui.callout(page, 'err', list.error); ui.button(page, {key: 'retry', label: 'Try again', marginBottom: 1, onPress: () => load()}); }
     if (!list.sessions.length && !list.search) {
       if (list.error) return;
@@ -144,7 +158,8 @@ export function openForm(renderer, {form, api, run, onExit, searchMs = 250}) {
   function details(ui, page, s) {
     const id = s.session;
     let ready = true;
-    if (s.lease) ui.callout(page, 'warn', `The agent works with the lease ${leaseName(s.lease)}${s.lease.lessorName ? ` of ${clean(s.lease.lessorName)}` : ''}, not with your permissions.`);
+    if (center.trouble?.blocks) ready = false;
+    else if (s.lease) ui.callout(page, 'warn', `The agent works with the lease ${leaseName(s.lease)}${s.lease.lessorName ? ` of ${clean(s.lease.lessorName)}` : ''}, not with your permissions.`);
     else if (lends) folderField(ui, page, id);
     else {
       ready = false;
@@ -156,6 +171,7 @@ export function openForm(renderer, {form, api, run, onExit, searchMs = 250}) {
   }
 
   function newPage(ui, page) {
+    if (trouble(ui, page)) return;
     if (lends) ui.callout(page, 'info', 'The agent works with your permissions while this window is open. Later the session opens again the same way.');
     else if (lent) { ui.callout(page, 'err', `What you lent to this call is not enough. ${lent.problem}.`); return; }
     else if (leases === null) { ui.text(page, 'Reading the leases…'); return; }
@@ -172,14 +188,28 @@ export function openForm(renderer, {form, api, run, onExit, searchMs = 250}) {
     ui.button(page, {key: 'start', label: 'Start', kind: 'primary', onPress: () => void open('new', () => ({...(lends ? {} : {lease}), ...(instructions.trim() ? {instructions} : {})}))});
   }
 
+  const center = createCenterPages({form, api, clean, shell: () => shell, ...(pollMs ? {pollMs} : {}), onState({account, first}) {
+    if (JSON.stringify(center.lent) !== JSON.stringify(lent)) {
+      lent = center.lent; lends = lent !== null && !lent.problem;
+      if (lends && !folders.has('new')) fill('new', {});
+    }
+    if (first && !center.works() && shell.page === 'sessions') shell.go('account');
+    // Another account has other sessions and may need more of a lease.
+    if (account && !first) { list.sessions = null; void load(); if (!lent) void loadLeases(); }
+  }});
+
   const shell = openShell(renderer, {
-    title: [form.title, 'sessions'],
+    title: [form.title, 'terminal'],
     pages: [
-      {id: 'sessions', title: 'Sessions', hint: 'Go on with a session', render: sessionsPage},
-      {id: 'new', title: 'New session', hint: 'Start from nothing', render: newPage},
+      {id: 'sessions', title: 'Sessions', hint: 'Go on with a session', saves: false, render: sessionsPage},
+      {id: 'new', title: 'New session', hint: 'Start from nothing', saves: false, render: newPage},
+      ...center.pages,
     ],
+    isDirty: () => center.dirty, onSave: center.save, onDiscard: center.discard,
     onExit,
   });
+  renderer.on('destroy', center.stop);
+  void center.read();
   void load();
   if (lends) fill('new', {}); else if (!lent) void loadLeases();
   return shell;

@@ -22,21 +22,24 @@ const badFolder = message => new MethodError('invalid_input', message, {path: '/
  * @param {string} options.self
  * @param {object} options.call the call of the method; its `lent` is the lease of the window
  * @param {string} options.title of the agent
- * @param {string} [options.cwd] the folder of the configuration
- * @param {boolean} options.passes this APP is a profile and passes the leases on
+ * @param {() => string | undefined} options.cwd the folder of the configuration
+ * @param {() => boolean} options.passes this APP is a profile and passes the leases on; that may change while the form is open
  * @param {{list(page: object): Promise<object>, remove(session: string): Promise<any>, open(what: object): Promise<object>}} options.account
  *   open gets {session, cwd?, windowLease?} or {userLease | windowLease, settings}
  */
 export async function createVisit({runtime, self, call, title, cwd: usual, passes, account, find = findFolder}) {
-  const problemOf = data => data.suspended ? 'It is suspended' : !data.exec ? 'It does not let the agent run programs' : passes && !data.delegate ? 'It does not allow this APP to pass it on (delegate)' : undefined;
+  const problemOf = data => data.suspended ? 'It is suspended' : !data.exec ? 'It does not let the agent run programs' : passes() && !data.delegate ? 'It does not allow this APP to pass it on (delegate)' : undefined;
   const lent = call.lent ?? null;
-  const lentProblem = lent && problemOf(await runtime.call(lent, '$.lease.get'));
-  const windowLease = () => {
+  const problemOfLent = async () => lent && problemOf(await runtime.call(lent, '$.lease.get'));
+  /** What the call lends, as of now: null, or {problem?}. */
+  const lends = async () => { const problem = await problemOfLent(); return lent && {...(problem ? {problem} : {})}; };
+  const windowLease = async () => {
     if (!lent) throw new MethodError('lease_required', 'A session without a lease of its own works only with what the call lends: start this method with your permissions', {path: '/lease'});
+    const lentProblem = await problemOfLent();
     if (lentProblem) throw new MethodError('lease_required', `What the call lends is not enough: ${lentProblem.charAt(0).toLowerCase()}${lentProblem.slice(1)}`, {path: '/lease'});
     return lent;
   };
-  const own = lease => checkLease(runtime, {lease, call, self, delegate: passes});
+  const own = lease => checkLease(runtime, {lease, call, self, delegate: passes()});
   /** Leases and the names of their lessors, as this APP sees them. */
   const nodes = async () => new Map((await runtime.discover()).nodes.map(n => [n.id, n]));
   const enter = async (lease, cwd) => {
@@ -45,7 +48,8 @@ export async function createVisit({runtime, self, call, title, cwd: usual, passe
   };
 
   return {
-    form: {title, lent: lent && {...(lentProblem ? {problem: lentProblem} : {})}},
+    form: {title, self, lent: await lends()},
+    lends,
     async list(page) {
       const [{sessions, cursor}, seen] = await Promise.all([account.list(page), nodes()]);
       return {sessions: sessions.map(({lease, ...s}) => ({...s, lease: lease ? {id: lease, name: seen.get(lease)?.name ?? null, lessorName: seen.get(seen.get(lease)?.parentId)?.name ?? null} : null})), ...(cursor ? {cursor} : {})};
@@ -63,22 +67,22 @@ export async function createVisit({runtime, self, call, title, cwd: usual, passe
     /** With what to fill in the folder: cwd, that of the configuration, the home of the lessor, /tmp. */
     async folder({lease, cwd}) {
       if (lease) await own(lease).catch(e => { if (e.code === 'permission_denied') throw e; });
-      const works = lease ?? (lentProblem ? null : lent);
-      return {cwd: works && await find(works, [cwd, usual].filter(Boolean)) || '/tmp'};
+      const works = lease ?? (await problemOfLent() ? null : lent);
+      return {cwd: works && await find(works, [cwd, usual()].filter(Boolean)) || '/tmp'};
     },
     remove: async ({session}) => { await account.remove(session); return {}; },
     /** cwd of an old session is only for one without a lease of its own. */
     async open({session, lease, cwd, instructions}) {
       if (session !== undefined) {
         if (cwd === undefined) return account.open({session});
-        const works = windowLease();
+        const works = await windowLease();
         await enter(works, cwd);
         return account.open({session, cwd, windowLease: works});
       }
       if (lent && lease) throw new MethodError('invalid_input', 'A new session works with what the call lends', {path: '/lease'});
       if (!lent && !lease) throw new MethodError('lease_required', 'Choose a lease for the new session', {path: '/lease'});
       if (lease) await own(lease);
-      const works = lease ?? windowLease();
+      const works = lease ?? await windowLease();
       await enter(works, cwd);
       return account.open({...(lease ? {userLease: lease} : {windowLease: works}), settings: {cwd, ...(instructions?.trim() ? {instructions} : {})}});
     },

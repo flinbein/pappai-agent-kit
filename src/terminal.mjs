@@ -7,6 +7,8 @@ import { connect, createServer } from 'node:net';
 import { readLines } from './lines.mjs';
 import { MethodError } from './runtime.mjs';
 
+/** What a form may ask, besides open and close. */
+const REQUESTS = ['list', 'leases', 'folder', 'remove', 'state', 'save', 'signIn', 'cancelSignIn', 'signOut', 'accounts', 'use', 'share', 'unshare', 'shares', 'models', 'nodes', 'folders', 'tools'];
 export const TERMINAL_SOCKET = '/tmp/pappai-agent.sock';
 
 const failure = (e, log) => {
@@ -47,7 +49,7 @@ export async function serveTerminals({agent, socketPath = TERMINAL_SOCKET, log =
       }
       if (!visit) throw new MethodError('invalid_input', 'Begin with start');
       if (op === 'open' || op === 'close') return opening = opening.catch(() => {}).then(() => op === 'open' ? open(id, input) : end());
-      if (!['list', 'leases', 'folder', 'remove'].includes(op) || !visit[op]) throw new MethodError('invalid_input', `No request ${op}`);
+      if (!REQUESTS.includes(op) || !visit[op]) throw new MethodError('invalid_input', `No request ${op}`);
       return visit[op](input);
     };
     readLines(socket, line => {
@@ -136,7 +138,7 @@ export async function runTerminal({input, call, socketPath = TERMINAL_SOCKET, st
       // The terminal can only be asked before the form takes it.
       term = await showsImages(stdin, stdout, askMs) ? 'xterm-sixel' : env.TERM || 'xterm-256color';
       if (signal.aborted) return 130;
-      const api = Object.fromEntries(['list', 'leases', 'folder', 'remove'].map(op => [op, (what = {}) => ask(op, what)]));
+      const api = Object.fromEntries(REQUESTS.map(op => [op, (what = {}) => ask(op, what)]));
       return await openForm(form, {...api, open: async what => ({...await open(what), close: () => ask('close')})}, {signal, gone});
     }
     const window = await or(open({}));

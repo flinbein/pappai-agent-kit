@@ -15,17 +15,20 @@ const fail = (code, message) => { throw new OperationError({code, message}); };
 /** A small pappai: leases, permissions, and the APPs created here, which call each other through their leases. */
 function workspace() {
   // open: the folders that a lease opens; every one without an entry.
-  const w = {open: {}, homes: {}, leases: {}, denied: new Set(), apps: {}, connections: [], calls: [], stopped: new Set()};
+  // reads: the MCP APPs whose tools somebody may read; folders: what files.list answers.
+  const w = {reads: {}, folders: {}, open: {}, homes: {}, leases: {}, denied: new Set(), apps: {}, connections: [], calls: [], stopped: new Set()};
   let n = 0;
   w.lease = (id, lessor, to, extra = {}) => { w.leases[id] = {lessor, to, delegate: 1, suspended: false, ...extra}; return id; };
   const call = async (as, node, method, input) => {
     w.calls.push([as, node, method, input]);
     if (method === '$.new.lease') { const id = `new${++n}`; if (w.denied.has(`lease ${input.to[0]}`)) fail('pappai.permission_denied'); w.leases[id] = {lessor: as, to: input.to, delegate: input.delegate, suspended: false, rpc: input.rpc}; return {id}; }
+    if (method === 'mcp.tools') { if (!(w.reads[as] ?? []).includes(node)) fail('pappai.permission_denied'); return {tools: [{name: 'read', title: 'Read', annotations: {readOnlyHint: true}}, {name: 'write', description: 'Writes'}]}; }
     const lease = w.leases[node];
     if (!lease) fail('pappai.not_found');
     if (method === '$.node.get') return {id: node, type: 'lease', name: node, parentId: lease.lessor};
     if (method === '$.lease.get') return {to: lease.to, delegate: lease.delegate, suspended: lease.suspended, exec: lease.exec ?? false};
     if (method === '$.lease.holders.add') { if (w.denied.has(`lease ${input.node}`)) fail('pappai.permission_denied'); lease.to = [...lease.to, input.node]; return {}; }
+    if (method === '$.permissions.get') { if (lease.lessor !== as) fail('pappai.permission_denied'); return {permissions: lease.rpc ?? [], version: 1}; }
     if (method === '$.permissions.set') { lease.rpc = input.permissions; return {}; }
     if (method === '$.node.delete') { delete w.leases[node]; return {}; }
     fail('pappai.not_found', method);
@@ -33,9 +36,10 @@ function workspace() {
   w.runtime = self => ({
     call: (node, method, input = {}) => call(self, node, method, input),
     discover: async () => {
-      const mine = Object.entries(w.leases).filter(([, l]) => l.to.includes(self));
-      return {nodes: [...new Set(mine.map(([, l]) => l.lessor))].map(id => ({id, parentId: '~', type: 'user', name: id})).concat(mine.map(([id, l]) => ({id, parentId: l.lessor, type: 'lease', name: id})))};
+      const mine = Object.entries(w.leases).filter(([, l]) => l.to.includes(self) || l.lessor === self);
+      return {nodes: [...new Set(mine.map(([, l]) => l.lessor))].map(id => ({id, parentId: '~', type: w.apps[id] ? 'app' : 'user', name: id})).concat(mine.map(([id, l]) => ({id, parentId: l.lessor, type: 'lease', name: id})))};
     },
+    files: async path => { if (!w.folders[path]) fail('pappai.permission_denied'); return {entries: w.folders[path]}; },
     check: async action => !w.denied.has(`${action.type} ${action.node ?? ''}`.trim()),
     published: [], async publish(event, data, options = {}) { this.published.push({event, data, ...options}); for (const c of w.connections) if (c.open && options.to === c.lease && w.leases[c.lease]?.lessor === self) c.onMessage({method: '$.event', params: {name: event, from: self, data}}); },
   });
@@ -47,7 +51,10 @@ function workspace() {
     const abort = new AbortController(), closed = Promise.withResolvers();
     const c = {lease, onMessage, open: true, abort, close() { c.open = false; abort.abort(); closed.resolve(); }, closed: closed.promise,
       request: async (method, params) => {
+        if (method === 'discover') return {nodes: [{id: 'GH', parentId: '~', type: 'app', name: 'github', icon: null}]};
+        if (method === 'files.list') { if (!w.open[lease]?.includes(params.path)) fail('pappai.permission_denied'); return {entries: [{name: 'b', type: 'directory'}, {name: '.git', type: 'directory'}, {name: 'a', type: 'directory'}, {name: 'f', type: 'file'}]}; }
         if (method !== 'call') return {};
+        if (params.method === 'mcp.tools') return call(l.lessor, params.node, params.method, params.input);
         if (l.suspended || w.stopped.has(l.lessor)) fail('pappai.lease_suspended');
         try { return await w.apps[params.node].methods[params.method](params.input, {call: {from: l.lessor, lease, holder, streams: {}}, signal: abort.signal}); } catch (e) { return fail(e.code, e.message); }
       }};
@@ -60,8 +67,9 @@ function workspace() {
 function backend(name) {
   const index = new SessionIndex(':memory:'), log = [];
   let n = 0;
-  return {log, index, windows: [], async openTerminal(x) { if (this.broken) fail('agent.environment_failed', 'no'); this.windows.push(x); return {command: 'codex', args: [x.row.session], close: async () => {}}; }, stopped: 0, accountStatus: {state: 'ok', label: 'me', plan: 'plus'},
-    async status() { return {...this.accountStatus, version: '1'}; },
+  const b = {log, index, windows: [], async openTerminal(x) { if (this.broken) fail('agent.environment_failed', 'no'); this.windows.push(x); return {command: 'codex', args: [x.row.session], close: async () => {}}; }, stopped: 0, accountStatus: {state: 'ok', label: 'me', plan: 'plus'},
+    async status() { return {...this.accountStatus, version: '1'}; }, models: async () => [{id: 'm1', name: 'M1', efforts: ['low']}],
+    account: {signIn: null, status: async () => b.accountStatus, async start() { return this.signIn = {url: 'https://example.org', userCode: 'AB'}; }, async cancel() { this.signIn = null; }, async logout() { b.accountStatus = {state: 'login_required'}; }},
     reads: {list: ({leases, ...x}) => { log.push(['list', x]); return {sessions: index.list(x).rows.map(r => leases ? {session: r.session, lease: r.lease, cwd: null} : r.session)}; }, get: row => ({session: row.session}), history: async (row, p) => ({row: row.session, p}), turn: async (row, turn) => ({row: row.session, turn})},
     sessions: {
       create: async x => { log.push(['create', x]); const session = `${name}${++n}`; index.add({session, owner: x.owner, lessor: x.lease ? x.lessor : null, lease: x.lease ?? null, settings: x.settings, state: {access: x.access}}); return {session, mcp: []}; },
@@ -71,6 +79,7 @@ function backend(name) {
       handoff: async () => 'SUMMARY', execute: async x => { log.push(['execute', x]); return {output: `did ${x.input}`}; }, leaseClosed: async l => { log.push(['closed', l]); }, leaseSuspended: async l => { log.push(['suspended', l]); },
     },
     async stop({finish = false} = {}) { this.stopped++; this.finished = finish; index.close(); }};
+  return b;
 }
 
 async function app(t, w, id, config, {imagegen = false} = {}) {
@@ -308,7 +317,7 @@ test('the form of a terminal lists every session of the APP and opens it with it
   w.lease('L', 'CALLER', ['MAIN'], ALL); w.lease('O', 'SOMEBODY', ['MAIN'], ALL);
   const {session} = await a.call('agent.session.create', {lease: 'O'}, {from: 'SOMEBODY'});
   const v = await visit(a);
-  assert.deepEqual(v.form, {title: 'Codex', lent: null});
+  assert.deepEqual(v.form, {title: 'Codex', self: 'MAIN', lent: null});
   const {sessions: [row]} = await v.list({});
   assert.deepEqual([row.session, row.lease], [session, {id: 'O', name: 'O', lessorName: 'SOMEBODY'}]);
   await v.open({session});
@@ -410,19 +419,112 @@ test('a terminal of a profile is a terminal of the main APP', async t => {
   await refused({session: b.index.owned().find(r => r.owner === null)?.session ?? 'none'}, 'agent.session_not_found');
 });
 
-test('an open form does not outlive the account of its APP', async t => {
-  const w = workspace(), a = await app(t, w, 'MAIN', {account: 'self'}), v = await visit(a);
-  w.lease('P1', 'OTHER', ['MAIN']);
-  await a.call('agent.config.set', {config: {account: {lease: 'P1'}}});
-  for (const work of [() => v.list({}), () => v.remove({session: 'S'}), () => v.open({session: 'S'})]) await assert.rejects(work, {code: 'account_unavailable'});
-  assert.equal(a.local.length, 1, 'nothing starts again');
+test('the form stays open when the account of its APP changes', async t => {
+  const {main, profile} = await pair(t), v = await visit(profile);
+  assert.deepEqual((await v.list({})).sessions, []);
+  await v.signIn();
+  assert.equal((await v.state()).account.mode, 'self', 'the account that was signed in to before');
+  await main.call('agent.config.set', {config: {account: 'self'}});
+  assert.equal((await v.use({lease: 'P1'})).version, 3);
+  const {account, lent} = await v.state();
+  assert.deepEqual([account.mode, account.state, lent], ['lease', 'ok', null]);
+  assert.equal(profile.local[0].stopped, 1);
+  await assert.rejects(v.use({lease: 'none'}), {code: 'account_unavailable'});
 });
 
-test('a form that cannot work says so before it opens', async t => {
-  await assert.rejects(visit(await app(t, workspace(), 'A')), {code: 'unconfigured'});
+test('the form opens without an account, and a sign-in that is asked for is seen by every form', async t => {
+  const a = await app(t, workspace(), 'A', {mcp: [{node: 'GH'}]}), v = await visit(a);
+  assert.deepEqual([(await v.state()).account, (await v.state()).signIn, await v.models()], [{mode: null, state: 'unconfigured'}, null, []]);
+  await assert.rejects(v.list({}), {code: 'unconfigured'});
+  await assert.rejects(v.signOut(), {code: 'not_logged_in'});
+  const begun = a.agent.local().then(b => { b.accountStatus = {state: 'login_required'}; });
+  await begun;
+  assert.equal((await v.signIn()).userCode, 'AB');
+  assert.equal((await (await visit(a)).state()).signIn.userCode, 'AB');
+  assert.equal(a.store.get().config.account, undefined, 'nothing changes before the end');
+  await v.cancelSignIn();
+  assert.deepEqual([(await v.state()).signIn, a.local[0].stopped], [null, 1]);
+  // The end of a sign-in makes the account its own.
+  await a.agent.signedIn();
+  assert.deepEqual([(await v.state()).account.state, (await v.list({})).sessions], ['ok', []]);
+  await v.signOut();
+  assert.equal((await v.state()).account.state, 'login_required');
+});
+
+test('a sign-in of a profile goes on while its settings are saved', async t => {
+  const {profile} = await pair(t), v = await visit(profile);
+  (await profile.agent.local()).accountStatus = {state: 'login_required'};
+  await v.signIn();
+  const {config, version} = await v.state();
+  await v.save({config: {...config, pappai: false}, baseVersion: version});
+  assert.deepEqual([(await v.state()).signIn.userCode, (await v.state()).config.pappai, profile.local[0].stopped], ['AB', false, 0]);
+  await assert.rejects(v.save({config, baseVersion: version}), {code: 'version_conflict'});
+});
+
+test('an account is shared only by an APP that is signed in itself', async t => {
+  const w = workspace(), main = await app(t, w, 'MAIN', {account: 'self'}), v = await visit(main), profile = await app(t, w, 'PROFILE');
+  main.local[0].accountStatus = {state: 'login_required'};
+  await assert.rejects(v.share({node: 'PROFILE'}), {code: 'login_required'});
+  assert.deepEqual(Object.keys(w.leases), []);
+  main.local[0].accountStatus = {state: 'ok', label: 'me'};
+  w.denied.add('lease PROFILE');
+  await assert.rejects(v.share({node: 'PROFILE'}), e => e.code === 'permission_denied' && e.message.includes('{"node":"PROFILE","lease":true}'));
+  w.denied.clear();
+  await assert.rejects(v.share({node: 'MAIN'}), {code: 'invalid_input'});
+  const {lease} = await v.share({node: 'PROFILE'});
+  assert.deepEqual(w.leases[lease].rpc, [{node: 'MAIN', methods: 'account.**', events: ['agent.status.changed', 'account.**']}]);
+  await assert.rejects(v.share({node: 'PROFILE'}), {code: 'invalid_input'});
+  w.lease('OTHER', 'MAIN', ['PROFILE']);
+  assert.deepEqual(await v.shares(), [{lease, to: [{id: 'PROFILE', name: null}]}]);
+  await assert.rejects(v.unshare({lease: 'OTHER'}), {code: 'not_found'});
+
+  // In the profile the account is in the list; the leases of people and of APPs without an account are not.
+  await app(t, w, 'ROUTER');
+  w.lease('S', 'CALLER', ['PROFILE']); w.lease('R', 'ROUTER', ['PROFILE']);
+  const p = await visit(profile);
+  assert.deepEqual((await p.accounts()).filter(a => a.lease !== 'OTHER'), [{lease, main: {id: 'MAIN', name: 'MAIN'}, state: 'ok', label: 'me'}]);
+  await assert.rejects(p.use({lease: 'R'}), {code: 'account_unavailable'});
+  await p.use({lease});
+  assert.deepEqual([(await p.state()).account.mode, await p.models()], ['lease', [{id: 'm1', name: 'M1', efforts: ['low']}]]);
+  await assert.rejects(p.share({node: 'X'}), {code: 'login_required'});
+  w.denied.add('lease MAIN');
+  assert.match((await p.state()).account.problem, /"node":"MAIN","lease":true/);
+  await v.unshare({lease});
+  assert.equal((await p.state()).account.state, 'lease_missing');
+});
+
+test('an own account takes the place of a shared one with its limits left out', async t => {
+  const {profile} = await pair(t), v = await visit(profile);
+  await v.signIn();
+  assert.equal(profile.store.get().config.limits.maxActiveTurns, 4);
+  await v.use({lease: 'P1'});
+  assert.equal(profile.store.get().config.limits, undefined);
+});
+
+test('nodes, folders and tools are read with what the caller lends', async t => {
+  const w = workspace(), a = await app(t, w, 'MAIN', {account: 'self'});
+  w.lease('E', 'CALLER', ['MAIN'], ALL); w.lease('L', 'CALLER', ['MAIN'], ALL); w.lease('O', 'SOMEBODY', ['MAIN'], ALL);
+  w.open = {E: ['/p'], L: ['/l']}; w.folders['/app'] = [{name: 'x', type: 'directory'}]; w.reads.CALLER = ['GH'];
+  const v = await visit(a, {lent: 'E'}), bare = await visit(a);
+  assert.deepEqual((await v.nodes()).filter(n => n.id === 'GH'), [{id: 'GH', parentId: '~', type: 'app', name: 'github'}]);
+  assert.ok(!(await bare.nodes()).some(n => n.id === 'GH' || n.type === 'lease'));
+  assert.deepEqual(await v.folders({path: '/p'}), [{path: '/p/a', name: 'a'}, {path: '/p/b', name: 'b'}, {path: '/p/.git', name: '.git'}]);
+  await assert.rejects(v.folders({path: '/l'}), /cannot be read/);
+  assert.equal((await bare.folders({path: '/l', lease: 'L'})).length, 3);
+  assert.deepEqual(await bare.folders({path: '/app'}), [{path: '/app/x', name: 'x'}]);
+  await assert.rejects(bare.folders({path: '/l', lease: 'O'}), {code: 'permission_denied'});
+  await assert.rejects(v.folders({path: 'p'}), {code: 'invalid_input'});
+  assert.deepEqual(await v.tools({node: 'GH'}), [{name: 'read', title: 'Read', readOnly: true}, {name: 'write', description: 'Writes', readOnly: false}]);
+  await assert.rejects(bare.tools({node: 'GH'}), /mcp\.tools/);
+  assert.ok(w.connections.filter(c => ['E', 'L'].includes(c.lease)).every(c => !c.open), 'no connection stays');
+});
+
+test('the form opens when the main APP is away, and tells it', async t => {
   const {w, profile} = await pair(t);
   w.leases.P1.suspended = true;
   for (const c of w.connections) c.close();
   await tick();
-  await assert.rejects(visit(profile), {code: 'account_unavailable'});
+  const v = await visit(profile);
+  assert.equal((await v.state()).account.state, 'lease_suspended');
+  await assert.rejects(v.list({}), {code: 'account_unavailable'});
 });

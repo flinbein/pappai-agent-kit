@@ -3,22 +3,28 @@ import test from 'node:test';
 import { testScreen } from '@flinbein/pappai-tui/testing';
 import { MethodError } from '../src/runtime.mjs';
 import { openForm } from '../src/terminal-form/app.mjs';
+import { folderTree } from '../src/terminal-form/center.mjs';
 
 const LEASE = {id: 'L', name: 'work', lessorName: 'Ann'}, sleep = ms => new Promise(r => setTimeout(r, ms));
 const row = (session, more = {}) => ({session, title: `Title ${session}`, updatedAt: Date.now() - 5 * 60_000, turn: null, lease: null, cwd: null, ...more});
 
-async function world(t, {lent = {}, sessions = [], leases = [], folder = async ({cwd}) => ({cwd: cwd ?? '/home/ann'}), open = async () => ({}), run = async () => {}, size} = {}) {
+const CONFIG = {account: 'self', mcp: [], pappai: true, imagegen: true, defaults: {strict: false, skills: [], project: {instructions: true, skills: true}}, limits: {maxSessionSize: '200MB', maxActiveTurns: 4, unboundDays: 30}};
+const stateOf = (config = {}, more = {}) => ({account: {mode: 'self', state: 'ok', label: 'me@example.org', plan: 'plus'}, mcp: [], provider: {name: 'codex', version: '1'}, config: {...CONFIG, ...config}, version: 1, signIn: null, ...more});
+
+async function world(t, {lent = {}, sessions = [], leases = [], folder = async ({cwd}) => ({cwd: cwd ?? '/home/ann'}), open = async () => ({}), run = async () => {}, size, state, answers = {}} = {}) {
   const s = await testScreen(size);
   t.after(() => s.close());
-  const w = {...s, sessions, log: [], exits: 0};
+  const w = {...s, sessions, log: [], exits: 0, state: {...stateOf(), lent, ...state}};
   const api = {
     list: async x => { w.log.push(['list', x]); if (w.broken) throw new MethodError('account_unavailable', 'The account is away'); const found = w.sessions.filter(r => !x.search || r.title.includes(x.search)); return x.cursor ? {sessions: found.slice(2)} : {sessions: found.slice(0, w.page ?? 99), ...(w.page && found.length > w.page ? {cursor: 'C'} : {})}; },
     leases: async () => leases,
     folder: async x => { w.log.push(['folder', x]); return folder(x); },
     remove: async x => { w.log.push(['remove', x]); w.sessions = w.sessions.filter(r => r.session !== x.session); },
+    state: async () => structuredClone(w.state),
+    ...Object.fromEntries(['save', 'signIn', 'cancelSignIn', 'signOut', 'accounts', 'use', 'share', 'unshare', 'shares', 'models', 'nodes', 'folders', 'tools'].map(op => [op, async x => { w.log.push([op, x]); return answers[op]?.(x, w) ?? (['accounts', 'shares', 'models', 'nodes', 'folders', 'tools'].includes(op) ? [] : {}); }])),
     open: async x => { w.log.push(['open', x]); return {command: 'prog', args: [], warnings: [], close: async () => { w.log.push(['close']); }, ...await open(x, w)}; },
   };
-  w.shell = openForm(s.renderer, {form: {title: 'Codex', lent}, api, searchMs: 10, run: async x => { w.log.push(['run']); await run(x, w); }, onExit: () => { w.exits++; }});
+  w.shell = openForm(s.renderer, {form: {title: 'Codex', self: 'ME', lent}, api, searchMs: 10, pollMs: 10, run: async x => { w.log.push(['run']); await run(x, w); }, onExit: () => { w.exits++; }});
   w.of = name => w.log.filter(([n]) => n === name).map(([, x]) => x);
   w.see = async what => { for (let i = 0; i < 100; i++) { const f = (await s.frame()).replace(/[\s│┃]+/g, ' '); if (typeof what === 'string' ? f.includes(what) : what.test(f)) return f; await sleep(10); } assert.fail(`${what} did not appear:\n${await s.frame()}`); };
   w.until = async fn => { for (let i = 0; i < 200; i++) { if (fn()) return; await sleep(10); } assert.fail('timeout'); };
@@ -203,4 +209,164 @@ test('a small window has the same controls, and Ctrl+C leaves', async t => {
   await w.type('x');
   await w.key('c', {ctrl: true});
   assert.equal(w.exits, 1);
+});
+
+const go = async (w, page) => { w.shell.go(page); return w.frame(); };
+const NODES = [{id: 'T', parentId: '~', type: 'team', name: 'Tools'}, {id: 'GH', parentId: 'T', type: 'app', name: 'github'}, {id: 'P', parentId: 'T', type: 'app', name: 'helper'}, {id: 'ME', parentId: 'T', type: 'app', name: 'codex'}];
+const OUT = {account: {mode: 'self', state: 'login_required'}};
+
+test('without a sign-in the form opens on Account, and the page notices the end of the sign-in', async t => {
+  const w = await world(t, {state: stateOf({}, {account: {mode: null, state: 'unconfigured'}, config: {...CONFIG, account: undefined, limits: undefined}}), sessions: [row('A')], answers: {
+    signIn: (_, w) => { w.state.signIn = {url: 'https://example.org/device', userCode: 'AB-12', expiresAt: new Date(Date.now() + 9e5).toISOString()}; return w.state.signIn; }}});
+  const f = await w.see('Codex needs an account');
+  assert.equal(w.shell.page, 'account');
+  assert.ok(!w.has('share') && !w.has('signOut') && !w.has('nav:limits') && w.has('accounts'), f);
+  await w.press('signIn');
+  await w.see('AB-12'); await w.see('https://example.org/device'); await w.see('about 15 min');
+  assert.ok(!w.has('signIn') && w.has('signIn:cancel'));
+  Object.assign(w.state, stateOf());
+  await w.see('Signed in: me@example.org · plus');
+  await w.see('Signed in.');
+  await w.until(() => w.has('share') && w.has('nav:limits'));
+  assert.equal(w.of('list').length, 2, 'the sessions are read again');
+});
+
+test('sessions say why they do not open without a sign-in', async t => {
+  const w = await world(t, {state: OUT, sessions: [row('A')]});
+  await w.see('Not signed in');
+  await go(w, 'sessions');
+  await w.see('Sign in on the page Account'); await w.see('Title A');
+  await w.press('session:A');
+  assert.deepEqual([w.has('open:A'), w.has('delete:A')], [false, true]);
+  await go(w, 'new');
+  assert.ok(!w.has('start') && w.has('toAccount'));
+});
+
+test('a sign-in that failed or is cancelled can be repeated', async t => {
+  const w = await world(t, {state: {...OUT, signIn: {error: 'The sign-in failed or ran out of time'}}, answers: {
+    signIn: (_, w) => { w.state.signIn = {url: 'u', userCode: 'AB'}; return w.state.signIn; }, cancelSignIn: (_, w) => { w.state.signIn = null; return {}; }}});
+  await w.see('ran out of time');
+  await w.press('signIn');
+  await w.see('AB');
+  await w.press('signIn:cancel');
+  await w.until(() => w.has('signIn'));
+});
+
+test('an account is shared with an APP of the tree', async t => {
+  const shared = [];
+  const w = await world(t, {answers: {nodes: () => NODES, shares: () => shared, share: ({node}) => { if (!shared.denied) { shared.denied = true; throw new MethodError('permission_denied', 'This APP needs {"node":"P","lease":true}'); } shared.push({lease: 'N', to: [{id: node, name: 'helper'}]}); return {lease: 'N'}; }, unshare: () => { shared.length = 0; return {}; }}});
+  await go(w, 'account');
+  const choose = async () => { await w.press('share'); await w.see('Share the account with'); await w.type('helper'); await w.key('enter'); };
+  await choose();
+  await w.see('{"node":"P","lease":true}');
+  await choose();
+  await w.see('◆ helper'); await w.see('choose this account on its page Account');
+  assert.deepEqual(w.of('share'), [{node: 'P'}, {node: 'P'}]);
+  await w.press('unshare:N');
+  await w.see('All sessions of that APP are deleted');
+  await w.key('right'); await w.key('enter');
+  await w.until(() => w.of('unshare').length && !w.has('unshare:N'));
+});
+
+test('a profile chooses an account from those that are shared with it', async t => {
+  const w = await world(t, {state: stateOf({}, {account: {mode: null, state: 'unconfigured'}}), answers: {
+    accounts: () => [{lease: 'P1', main: {id: 'MAIN', name: 'main codex'}, state: 'ok', label: 'me', plan: 'plus'}],
+    use: ({lease}, w) => { Object.assign(w.state, stateOf({account: {lease}, limits: undefined}, {account: {mode: 'lease', lease, state: 'ok', label: 'me'}, version: 2})); return {version: 2}; }}});
+  await w.see('needs an account');
+  await w.press('accounts');
+  await w.see('main codex');
+  await w.press('use:P1');
+  await w.see('Signed in with the account of another APP: me'); await w.see('in use');
+  assert.deepEqual([w.of('use'), w.has('share'), w.has('nav:limits'), w.has('signOut')], [[{lease: 'P1'}], false, false, false]);
+});
+
+test('a connection is added from the tree, its tools are chosen, and Save stores the whole configuration once', async t => {
+  const w = await world(t, {answers: {nodes: () => NODES, tools: () => [{name: 'read', readOnly: true}, {name: 'write', readOnly: false, description: 'Writes'}], save: ({config}, w) => { Object.assign(w.state, {config: {...CONFIG, ...config}, version: 2, mcp: [{node: 'GH', state: 'permission_denied', hint: 'needs {"node":"GH","methods":"mcp.use"}'}]}); return {version: 2, warnings: [{field: '/mcp/0', code: 'permission_denied', hint: ''}]}; }}});
+  await go(w, 'connections');
+  await w.press('mcp:add');
+  await w.see('Choose an MCP APP');
+  await w.type('github'); await w.key('enter');
+  await w.until(() => w.has('tools:GH'));
+  await w.press('tools:GH'); await w.key('down'); await w.key('down'); await w.key('enter');
+  await w.until(() => w.has('tool:GH:write'));
+  await w.press('tool:GH:read');
+  await w.key('s', {ctrl: true});
+  await w.see('lacks permissions for a connection'); await w.see('needs {"node":"GH","methods":"mcp.use"}');
+  const [{config, baseVersion}] = w.of('save');
+  assert.deepEqual([w.of('save').length, baseVersion, config.mcp], [1, 1, [{node: 'GH', tools: {allow: ['read']}}]]);
+  assert.deepEqual({...config, mcp: []}, CONFIG);
+  assert.equal(w.of('tools').length, 1);
+  await w.press('remove:GH');
+  assert.ok(!w.has('mcp:GH'));
+});
+
+test('tools that cannot be read are written by hand, and rules of the configuration stay', async t => {
+  const w = await world(t, {state: stateOf({mcp: [{node: 'A', tools: {allow: ['x']}}, {node: 'B', tools: {allow: ['get_*'], deny: ['get_all']}}]}), answers: {tools: () => { throw new MethodError('permission_denied', 'No right'); }}});
+  await go(w, 'connections');
+  await w.press('mcp:A');
+  await w.see('No right');
+  await w.fill('names:A', 'y');
+  await w.press('mcp:B');
+  await w.see('Rules from the configuration');
+  await w.key('s', {ctrl: true});
+  await w.until(() => w.of('save').length);
+  assert.deepEqual(w.of('save')[0].config.mcp, [{node: 'A', tools: {allow: ['y']}}, {node: 'B', tools: {allow: ['get_*'], deny: ['get_all']}}]);
+});
+
+test('settings offer the models and efforts of the account, and a wrong value is shown at its field', async t => {
+  const w = await world(t, {answers: {models: () => [{id: 'm1', name: 'One', efforts: ['low', 'high'], defaultEffort: 'low', isDefault: true}, {id: 'm2', name: 'Two', efforts: ['max'], defaultEffort: 'max'}],
+    folders: ({path}) => path === '/' ? [{path: '/w', name: 'w'}] : [], save: ({config}) => { if (config.limits.maxActiveTurns === 'many') throw new MethodError('invalid_config', '/limits/maxActiveTurns: expected a whole number above 0', {path: '/limits/maxActiveTurns'}); return {version: 2, warnings: []}; }}});
+  await go(w, 'settings');
+  await w.see('Default (One)');
+  await w.press('set:model'); await w.key('down'); await w.key('down'); await w.key('enter');
+  await w.see('Default (max)');
+  await w.press('set:effort'); await w.key('down'); await w.key('enter');
+  await w.press('set:cwd:browse'); await w.see('Choose a folder'); await w.key('down'); await w.key('enter');
+  await w.focus('set:pappai'); await w.key('space');
+  await go(w, 'limits');
+  await w.fill('limit:maxActiveTurns', 'many');
+  await go(w, 'settings');
+  await w.key('s', {ctrl: true});
+  await w.until(() => w.shell.page === 'limits');
+  await w.see('expected a whole number above 0');
+  assert.equal(w.shell.ui.focused().key, 'limit:maxActiveTurns');
+  await w.fill('limit:maxActiveTurns', '');
+  await w.key('s', {ctrl: true});
+  await w.see('Saved.');
+  const {config} = w.of('save').at(-1);
+  assert.deepEqual([config.defaults.model, config.defaults.effort, config.defaults.cwd, config.pappai, config.limits], ['m2', 'max', '/w', false, {maxSessionSize: '200MB', unboundDays: 30}]);
+});
+
+test('the tree of folders opens on the way to a folder, also to one that is not there', async () => {
+  const tree = {'/': ['a', 'z'], '/a': ['b'], '/a/b': ['c']};
+  const read = async path => { if (!tree[path]) throw new Error('no'); return tree[path].map(name => ({name, path: `${path === '/' ? '' : path}/${name}`})); };
+  for (const [value, at] of [['/a/b/c', '/a/b/c'], ['/a/b/gone', '/a/b'], ['/gone/x', '/'], ['', '/'], ['/z', '/z']]) assert.equal((await folderTree(read, value)).value, at, value);
+  await assert.rejects(folderTree(async () => { throw new Error('nothing'); }, '/a'), /nothing/);
+});
+
+test('an account that lists no models takes their names as text', async t => {
+  const w = await world(t, {answers: {models: () => { throw new MethodError('unknown_method', 'no'); }}});
+  await go(w, 'settings');
+  await w.fill('set:model', 'gpt-x');
+  await w.key('s', {ctrl: true});
+  await w.until(() => w.of('save').length);
+  assert.equal(w.of('save')[0].config.defaults.model, 'gpt-x');
+});
+
+test('a change of somebody else is taken in, and what the user typed is kept', async t => {
+  let saves = 0;
+  const w = await world(t, {answers: {save: (_, w) => { if (saves++) return {version: 3, warnings: []}; Object.assign(w.state, {version: 2, config: {...CONFIG, pappai: false, defaults: {...CONFIG.defaults, cwd: '/theirs'}}}); throw new MethodError('version_conflict', 'at 2'); }}});
+  await go(w, 'settings');
+  await w.fill('set:instructions', 'Mine');
+  await w.key('s', {ctrl: true});
+  await w.see('have changed meanwhile');
+  await w.key('s', {ctrl: true});
+  await w.until(() => w.of('save').length === 2);
+  const {config, baseVersion} = w.of('save')[1];
+  assert.deepEqual([baseVersion, config.pappai, config.defaults.cwd, config.defaults.instructions], [2, false, '/theirs', 'Mine']);
+});
+
+test('the pages fit a narrow window', async t => {
+  const w = await world(t, {size: {width: 60, height: 20}, state: stateOf({mcp: [{node: 'GH'}]}, {mcp: [{node: 'GH', state: 'permission_denied', hint: 'needs a rule'}]}), answers: {nodes: () => NODES}});
+  for (const [page, text] of [['account', 'Signed in'], ['connections', 'github'], ['settings', 'Model'], ['limits', 'Largest session']]) { await go(w, page); await w.see(text); }
 });

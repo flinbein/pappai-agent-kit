@@ -64,7 +64,7 @@ try {
 
 ## Terminals
 
-pappai starts a process for each call on a terminal, while the sessions are in the persistent process of the APP. The first shows a form with the sessions, asks the second what to run over a socket in the `/tmp` of the APP, and runs it on the terminal of the caller. When the program ends, the form comes back.
+pappai starts a process for each call on a terminal, while the sessions are in the persistent process of the APP. The first shows a form with the sessions, the account, the connections and the settings. It asks the second over a socket in the `/tmp` of the APP, also what to run, and runs that on the terminal of the caller. When the program ends, the form comes back.
 
 ```js
 import { serveTerminals, terminalHandler, terminalProcess } from '@flinbein/pappai-agent-kit/terminal';
@@ -82,7 +82,9 @@ The form needs Node 26.4 or newer and `@flinbein/pappai-tui` as a dependency of 
 
 `agentFeatures` adds the method of the APP and `account.terminal`, with which a profile opens a window of the main APP. The backend of `createAgent` opens the program: `openTerminal({row, access, lent?, cwd?})` gives `{command, args, warnings?, ended?, close()}`. `lent` is the lease of the window and comes only for a session without a lease of its own, `cwd` is its folder when that was chosen. `close()` is called when the program has ended or the call is gone; when `ended` settles, the program is interrupted. `{{TERM}}` in `args` becomes `xterm-sixel` for a terminal that shows images, otherwise the name that the terminal has.
 
-The method accepts a lease for the call. A new session then has no lease of its own and works with what the call lends; without it the person chooses a lasting lease. The form sees every session of the APP, of a profile only its own: the right to call the method is the right to all of them.
+For the page Account the backend gives `account: {signIn, status(), start(), cancel(), logout()}`. `start()` returns `{url, userCode, expiresAt}`; `signIn` is the same while the sign-in waits, `{error}` after one that failed and `null` otherwise. `models()` gives `[{id, name, description?, efforts, defaultEffort?, isDefault?}]` for `agent.models` and the page Settings; without it the names are typed.
+
+The method accepts a lease for the call. A new session then has no lease of its own and works with what the call lends; without it the person chooses a lasting lease. The form sees every session of the APP, of a profile only its own: the right to call the method is the right to all of them, and to the settings and the account of the APP.
 
 ## MCP bridge
 
