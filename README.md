@@ -58,6 +58,10 @@ try {
 
 `leaseFiles` takes a lease for one call or a lasting one. `read` and `write` take files of any size; `read` follows links and refuses anything that is not a file, such as a device. `check` fails if `write` would, so use it before long work. In `/tmp` it makes an empty file for a moment, because a `/tmp` that is not lent takes files and loses them. Errors are `MethodError`s that name the path.
 
+## Sessions and their owners
+
+`SessionIndex` keeps which session works through which lease and who gave it (`lessor`). `agent.session.*` and the events of a session are only for its owner: `callersOf(call)` names everybody in whose name a method is called, and `visible(row, {callers})` throws the same error for a foreign session and for a missing one. A session without a lease is unbound: it works only in a terminal, with what the window lends. Call `learnLessors(runtime, index)` before anything is published: an index of an older version does not know the owners.
+
 ## Terminals
 
 pappai starts a process for each call on a terminal, while the sessions are in the persistent process of the APP. The first asks the second what to run, over a socket in the `/tmp` of the APP.

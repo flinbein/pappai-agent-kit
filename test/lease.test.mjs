@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { checkLease } from '../src/lease.mjs';
+import { callersOf, checkLease } from '../src/lease.mjs';
 import { OperationError } from '../src/runtime.mjs';
 
 const runtime = (lease, parentId = 'CALLER') => ({call: async (node, method) => {
@@ -29,6 +29,11 @@ test('whoever restricts the call must own the lease as well', async () => {
   assert.ok(await by({id: 'CALLER', type: 'app'}, {id: 'ITS_LEASE', type: 'lease', lessor: 'CALLER'}));
   await assert.rejects(by({id: 'CALLER', type: 'app'}, {id: 'AUTHOR', type: 'user'}), {code: 'permission_denied', message: 'The lease is not available'});
   await assert.rejects(by({id: 'L2', type: 'lease', lessor: 'AUTHOR'}), {code: 'permission_denied'});
+});
+
+test('a call has the caller and whoever restricts it', () => {
+  assert.deepEqual(callersOf({from: 'A'}), ['A']);
+  assert.deepEqual(callersOf({from: 'A', restrictedBy: [{id: 'L', type: 'lease', lessor: 'B'}, {id: 'C', type: 'user'}]}), ['A', 'B', 'C']);
 });
 
 test('a suspended lease and one without the delegation it needs are told apart', async () => {

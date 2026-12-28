@@ -14,7 +14,7 @@ test('an empty configuration gets its defaults', () => {
 });
 
 test('MAIN and a profile are told apart by the account', () => {
-  assert.deepEqual(validateConfig({account: 'self', limits: {maxSessionSize: '50MB'}}).limits, {maxSessionSize: '50MB', maxActiveTurns: 4});
+  assert.deepEqual(validateConfig({account: 'self', limits: {maxSessionSize: '50MB'}}).limits, {maxSessionSize: '50MB', maxActiveTurns: 4, unboundDays: 30});
   assert.deepEqual(validateConfig({account: {lease: 'L'}}).account, {lease: 'L'});
   rejects({account: {lease: 'L'}, limits: {maxActiveTurns: 1}}, '/limits');
   rejects({account: 'other'}, '/account');
@@ -30,6 +30,7 @@ test('wrong fields are named', () => {
   rejects({mcp: [{node: 'A', tools: {allow: 'x'}}]}, '/mcp/0/tools/allow');
   rejects({limits: {maxSessionSize: '5 apples'}}, '/limits/maxSessionSize');
   rejects({limits: {maxActiveTurns: 0}}, '/limits/maxActiveTurns');
+  for (const unboundDays of [0, 1.5, '30']) rejects({limits: {unboundDays}}, '/limits/unboundDays');
 });
 
 test('settings of a session go over the defaults field by field', () => {

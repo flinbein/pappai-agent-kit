@@ -24,6 +24,13 @@ test('a session lease is an ordinary field, never a lease for the call', () => {
   for (const n of ['create', 'send', 'run', 'fork']) assert.ok(features[`account.session.${n}`].schema.input.properties.mcpLease, n);
 });
 
+test('a profile says for whom it asks, everybody else cannot', () => {
+  for (const n of ['list', 'get', 'history', 'send', 'run', 'interrupt', 'turn.get', 'rename', 'settings.set', 'fork', 'handoff', 'delete']) {
+    const own = features[`agent.session.${n}`].schema.input, twin = features[`account.session.${n}`].schema.input;
+    assert.deepEqual([own.properties.callers, twin.required.includes('callers')], [undefined, true], n);
+  }
+});
+
 test('nothing promises what this version does not do', () => {
   const text = JSON.stringify(features);
   for (const n of ['agent.setup', 'agent.terminal', 'agent.console', 'continueAs', 'imagegen']) assert.ok(!text.includes(n), n);

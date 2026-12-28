@@ -4,7 +4,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { OperationError } from '../src/runtime.mjs';
-import { SessionIndex, sweepLeases, visible } from '../src/sessions.mjs';
+import { DatabaseSync } from 'node:sqlite';
+import { SessionIndex, learnLessors, sweepLeases, visible } from '../src/sessions.mjs';
 
 const index = t => { const i = new SessionIndex(join(mkdtempSync(join(tmpdir(), 'kit-index-')), 'sessions.sqlite')); t.after(() => i.close()); return i; };
 
@@ -17,7 +18,7 @@ test('a row survives a restart with its settings', t => {
   const again = new SessionIndex(file);
   t.after(() => again.close());
   const {createdAt, updatedAt, ...row} = again.get('s');
-  assert.deepEqual(row, {session: 's', owner: 'P1', lease: 'L', mcpLease: 'M', settings: {model: 'n'}, title: null, preview: null, turn: null, state: {}});
+  assert.deepEqual(row, {session: 's', owner: 'P1', lessor: null, lease: 'L', mcpLease: 'M', settings: {model: 'n'}, title: null, preview: null, turn: null, state: {}});
   assert.ok(createdAt === updatedAt && Date.now() - createdAt < 5000);
   assert.equal(again.get('other'), null);
   assert.throws(() => again.update('s', {colour: 1}), /colour/);
@@ -39,6 +40,44 @@ test('a profile sees its own sessions; a foreign one looks like a missing one', 
   for (const s of ['foreign', 'direct', 'none']) assert.throws(() => visible(i.get(s), through), {code: 'agent.session_not_found', message: 'No such session'});
   for (const s of ['mine', 'foreign', 'direct']) assert.equal(visible(i.get(s), direct).session, s);
   assert.throws(() => visible(i.get('none'), direct), {code: 'agent.session_not_found'});
+});
+
+test('a caller sees the sessions of its own leases; foreign and unbound ones look like missing ones', t => {
+  const i = index(t);
+  for (const [session, lessor, lease] of [['a', 'A', 'L1'], ['b', 'B', 'L2'], ['u', null, null], ['old', null, 'L3']]) i.add({session, owner: 'P1', lessor, lease});
+  const list = callers => i.list({owner: 'P1', callers}).rows.map(r => r.session);
+  assert.deepEqual([list(['A']), list(['A', 'A']), list(['A', 'B']), list([]), list(undefined).sort()], [['a'], ['a'], [], [], ['a', 'b', 'old', 'u']]);
+  assert.equal(visible(i.get('a'), {lease: 'P1', callers: ['A']}).session, 'a');
+  for (const [s, callers] of [['b', ['A']], ['a', ['A', 'B']], ['a', []], ['u', ['A']], ['old', ['A']]]) assert.throws(() => visible(i.get(s), {lease: 'P1', callers}), {code: 'agent.session_not_found', message: 'No such session'});
+});
+
+test('an index of the version before keeps its sessions and learns whose they are', async t => {
+  const file = join(mkdtempSync(join(tmpdir(), 'kit-index-')), 'sessions.sqlite'), old = new DatabaseSync(file);
+  old.exec(`CREATE TABLE sessions(session TEXT PRIMARY KEY, owner TEXT, lease TEXT NOT NULL, mcpLease TEXT, settings TEXT NOT NULL,
+    title TEXT, preview TEXT, createdAt INTEGER NOT NULL, updatedAt INTEGER NOT NULL, turn TEXT, state TEXT NOT NULL) STRICT;
+    CREATE INDEX by_owner ON sessions(owner); CREATE INDEX by_lease ON sessions(lease); CREATE INDEX by_use ON sessions(updatedAt, session);
+    INSERT INTO sessions VALUES('s', 'P1', 'L', 'M', '{"model":"m"}', 'T', 'P', 1, 2, 'R', '{"x":1}'), ('g', NULL, 'GONE', NULL, '{}', NULL, NULL, 1, 2, NULL, '{}');`);
+  old.close();
+  for (let n = 0; n < 2; n++) new SessionIndex(file).close();
+  const i = new SessionIndex(file);
+  t.after(() => i.close());
+  assert.deepEqual(i.get('s'), {session: 's', owner: 'P1', lessor: null, lease: 'L', mcpLease: 'M', settings: {model: 'm'}, title: 'T', preview: 'P', createdAt: 1, updatedAt: 2, turn: 'R', state: {x: 1}});
+  const asked = [], runtime = {call: async (lease, method) => { asked.push([lease, method]); if (lease === 'GONE') throw new OperationError({code: 'pappai.not_found'}); return {id: lease, type: 'lease', parentId: 'A'}; }};
+  await learnLessors(runtime, i);
+  assert.deepEqual([i.get('s').lessor, i.get('g').lessor], ['A', null]);
+  await learnLessors(runtime, i);
+  assert.deepEqual(asked.filter(([l]) => l === 'L'), [['L', '$.node.get']], 'it asks once');
+  i.add({session: 'u', lease: null});
+  assert.equal(i.get('u').lease, null);
+});
+
+test('unbound sessions that nobody uses are found', t => {
+  const i = index(t);
+  for (const [session, lease, updatedAt, turn] of [['old', null, 10, null], ['new', null, 90, null], ['works', null, 10, 'T'], ['bound', 'L', 10, null]]) i.add({session, lease, updatedAt, turn});
+  assert.deepEqual(i.unbound(50).map(r => r.session), ['old']);
+  assert.deepEqual(i.leases(), ['L']);
+  i.add({session: 'theirs', owner: 'P1', lease: null});
+  assert.deepEqual([i.of({lease: null, owner: null}), i.of({lease: 'L', owner: null}), i.of({lease: 'L', owner: 'P1'})].map(l => l.map(r => r.session)), [['new', 'works', 'old'], ['bound'], []]);
 });
 
 test('the list is paged by the last use, and a search looks at titles and messages', t => {

@@ -23,14 +23,14 @@ const config = extra => object({
   account: describe({anyOf: [{const: 'self'}, object({lease: string}, ['lease'])]}, '"self" signs in here; {"lease": "LEASE_ID"} uses the account of another APP.'),
   mcp, pappai: describe(boolean, 'Give the agent the pappai tools, with the rights of its lease.'), ...extra,
   defaults: object({...settingFields, strict}),
-  limits: describe(object({maxSessionSize: {type: ['string', 'integer']}, maxActiveTurns: integer}), 'Only with the account "self".'),
+  limits: describe(object({maxSessionSize: {type: ['string', 'integer']}, maxActiveTurns: integer, unboundDays: describe(integer, 'Sessions without a lease are deleted after this many days without use, 30 by default.')}), 'Only with the account "self".'),
 });
 
 const STREAM_IN = {stdin: 'optional'}, STREAM_OUT = {stdout: 'optional'};
 // [input, required, extra fields of the method, what a twin for profiles also takes]
 const SESSION = {
   create: ['Create a session that works through a lease.', {lease, title: string, settings, strict}, ['lease'], {}, 'start'],
-  list: ['List the sessions, the last used first.', {cursor: string, limit: {type: 'integer', minimum: 1, maximum: 100}, search: string}, [], {readOnly: true}],
+  list: ['List your sessions, the last used first.', {cursor: string, limit: {type: 'integer', minimum: 1, maximum: 100}, search: string}, [], {readOnly: true}],
   get: ['Read the state of a session: its turn, settings, lease and size.', {session}, ['session'], {readOnly: true}],
   history: ['Read the messages and actions of a session in pages.', {session, from: describe(string, '"start", "end" (default) or a cursor from an earlier page.'),
     direction: describe({enum: ['forward', 'backward']}, 'Backward by default from "end", else forward.'), limit: {type: 'integer', minimum: 1, maximum: 200}}, ['session'], {readOnly: true}],
@@ -65,7 +65,7 @@ const doc = title => `This APP runs ${title} sessions for people and other APPs.
 
 For a single answer use \`agent.execute\`.
 
-**Whoever may call the sessions of this APP can use the rights of every lease in them,** because a message to a session is carried out with its lease. Give different callers different profiles.
+A session belongs to whoever gave its lease: \`agent.session.*\` and the events of sessions work only for its owner and the leases of its owner. To everybody else it looks like a missing one. A scheduler that calls for you is not you: let it send an event to an APP that owns the session.
 
 ## Account
 
@@ -88,10 +88,10 @@ export function agentFeatures({title, handler = 'main', imagegen = false, termin
   const method = ([description, properties, required, extra], change = x => x) =>
     ({type: 'method', handler, description, ...extra, schema: {input: change(object(properties, required))}});
   // The profile adds its own lease with the MCP connections, which the main APP cannot give itself.
-  const twin = entry => method(entry, schema => {
+  const twin = (entry, asks = false) => method(entry, schema => {
     const {lease: own, strict: _, ...properties} = schema.properties;
-    return object({...properties, ...(own ? {userLease: string, strict} : {}), ...(entry[4] ? {mcpLease: string, mcp, pappai: boolean, ...(imagegen ? {imagegen: boolean} : {})} : {})},
-      (schema.required ?? []).map(n => n === 'lease' ? 'userLease' : n));
+    return object({...properties, ...(asks ? {callers: describe({type: ['array', 'null'], items: string}, 'For whom the profile asks; null for all its sessions.')} : {}), ...(own ? {userLease: string, strict} : {}), ...(entry[4] ? {mcpLease: string, mcp, pappai: boolean, ...(imagegen ? {imagegen: boolean} : {})} : {})},
+      [...(schema.required ?? []).map(n => n === 'lease' ? 'userLease' : n), ...(asks ? ['callers'] : [])]);
   });
   const program = [`Open a session in the terminal program of ${title}, or a new one with \`lease\`. The other fields are for a new session.`,
     {session, lease, title: string, model: string, effort: string, instructions: settingFields.instructions, cwd: settingFields.cwd, strict}, [], {streams: {terminal: 'required'}, timeoutMs: null}, 'start'];
@@ -114,7 +114,7 @@ export function agentFeatures({title, handler = 'main', imagegen = false, termin
   };
   for (const [name, entry] of Object.entries(SESSION)) {
     features[`agent.session.${name}`] = method(entry);
-    features[`account.session.${name}`] = twin(entry);
+    features[`account.session.${name}`] = twin(entry, name !== 'create');
   }
   for (const [name, entry] of Object.entries(EVENTS)) for (const space of ['agent', 'account']) features[`${space}.${name}`] = event(entry);
   return features;

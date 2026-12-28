@@ -57,9 +57,9 @@ function backend(name) {
   let n = 0;
   return {log, index, windows: [], async openTerminal(x) { if (this.broken) fail('agent.environment_failed', 'no'); this.windows.push(x); return {command: 'codex', args: [x.row.session], close: async () => {}}; }, stopped: 0, accountStatus: {state: 'ok', label: 'me', plan: 'plus'},
     async status() { return {...this.accountStatus, version: '1'}; },
-    reads: {list: x => { log.push(['list', x]); return {sessions: index.list(x.direct ? {} : {owner: x.owner}).rows.map(r => r.session)}; }, get: (row, o) => ({session: row.session, ...o}), history: async (row, p) => ({row: row.session, p}), turn: async (row, turn) => ({row: row.session, turn})},
+    reads: {list: x => { log.push(['list', x]); return {sessions: index.list(x).rows.map(r => r.session)}; }, get: row => ({session: row.session}), history: async (row, p) => ({row: row.session, p}), turn: async (row, turn) => ({row: row.session, turn})},
     sessions: {
-      create: async x => { log.push(['create', x]); const session = `${name}${++n}`; index.add({session, owner: x.owner, lease: x.lease, settings: x.settings, state: {access: x.access}}); return {session, mcp: []}; },
+      create: async x => { log.push(['create', x]); const session = `${name}${++n}`; index.add({session, owner: x.owner, lessor: x.lessor, lease: x.lease, settings: x.settings, state: {access: x.access}}); return {session, mcp: []}; },
       send: async (row, x) => { log.push(['send', row.session, x]); return {turn: 'T', started: true}; },
       run: async (row, x) => { log.push(['run', row.session, x]); return new Promise(r => x.signal.addEventListener('abort', () => { log.push(['left']); r({turn: 'T', status: 'working'}); })); },
       interrupt: async row => { log.push(['interrupt', row.session]); }, delete: async row => { index.remove(row.session); }, rename: async (row, t) => { log.push(['rename', t]); }, set: async () => {}, fork: async (row, x) => { log.push(['fork', x]); return {session: 'F'}; },
@@ -111,8 +111,10 @@ test('the APP that holds the account serves its callers itself', async t => {
   await assert.rejects(a.call('agent.session.send', {session: 'none', input: 'x'}), {code: 'agent.session_not_found'});
   await assert.rejects(a.call('agent.session.send', {session}), {code: 'invalid_input'});
   assert.deepEqual(await a.call('agent.session.history', {session, limit: 3}), {row: session, p: {limit: 3}});
-  a.local[0].publish(null, 'session.turn', {n: 1}); a.local[0].publish('P1', 'session.turn', {n: 2});
-  assert.deepEqual(a.runtime.published, [{event: 'agent.session.turn', data: {n: 1}}, {event: 'account.session.turn', data: {n: 2}, to: 'P1'}]);
+  assert.equal(made.lessor, 'CALLER');
+  a.local[0].publish({owner: null, lessor: 'CALLER'}, 'session.turn', {n: 1}); a.local[0].publish({owner: 'P1', lessor: 'CALLER'}, 'session.turn', {n: 2});
+  for (const owner of [null, 'P1']) a.local[0].publish({owner, lessor: null}, 'session.turn', {n: 'unbound'});
+  assert.deepEqual(a.runtime.published, [{event: 'agent.session.turn', data: {n: 1}, to: ['CALLER', 'CALLER/*']}, {event: 'account.session.turn', data: {n: 2, lessor: 'CALLER'}, to: 'P1'}]);
 });
 
 test('text may come on stdin and go to stdout', async t => {
@@ -145,6 +147,25 @@ test('a profile works through its lease with its own settings and connections', 
   // A direct caller of the main APP continues the session with the connections of its profile.
   await main.call('agent.session.send', {session, input: 'x'});
   assert.deepEqual(b.log.at(-1)[2].access, made.access);
+});
+
+test('a caller works only with the sessions of its own leases, here and through a profile', async t => {
+  const {w, main, profile} = await pair(t);
+  w.lease('SM', 'CALLER', ['MAIN']); w.lease('OM', 'OTHER', ['MAIN']); w.lease('OP', 'OTHER', ['PROFILE']);
+  for (const [a, mine, theirs] of [[main, 'SM', 'OM'], [profile, 'S', 'OP']]) {
+    const own = (await a.call('agent.session.create', {lease: mine})).session, foreign = (await a.call('agent.session.create', {lease: theirs}, {from: 'OTHER'})).session;
+    main.local[0].index.add({session: `${own}-unbound`, owner: a === main ? null : 'P1', lease: null});
+    const {sessions} = await a.call('agent.session.list');
+    assert.ok(sessions.includes(own) && !sessions.includes(foreign) && !sessions.includes(`${own}-unbound`), `${sessions}`);
+    const refused = {code: 'agent.session_not_found', message: 'No such session'};
+    for (const [method, input] of [['get'], ['history'], ['send', {input: 'x'}], ['run', {input: 'x'}], ['interrupt'], ['turn.get', {turn: 'T'}], ['rename', {title: 'x'}], ['settings.set', {settings: {}}], ['fork'], ['handoff'], ['delete']])
+      for (const session of [foreign, `${own}-unbound`, 'none']) await assert.rejects(a.call(`agent.session.${method}`, {session, ...input}), refused, method);
+    // A scheduler that calls for the owner of a session is not the owner.
+    await assert.rejects(a.call('agent.session.get', {session: own}, {from: 'CRON', restrictedBy: [{id: 'CALLER', type: 'user'}]}), refused);
+    await assert.rejects(a.call('agent.session.get', {session: own}, {restrictedBy: [{id: 'OTHER', type: 'user'}]}), refused);
+    assert.deepEqual((await a.call('agent.session.list', {}, {restrictedBy: [{id: 'OTHER', type: 'user'}]})).sessions, []);
+    assert.equal((await a.call('agent.session.get', {session: foreign}, {from: 'OTHER'})).session, foreign);
+  }
 });
 
 test('each APP decides about images for the sessions that come through it', async t => {
@@ -193,10 +214,11 @@ test('a caller that leaves a profile leaves the main APP too', async t => {
 
 test('events of its sessions reach a profile, also after the connection was lost', async t => {
   const {w, profile, backend: b} = await pair(t);
-  b.publish('P1', 'session.turn', {session: 's'}); b.publish('P2', 'session.turn', {session: 'foreign'}); await tick();
-  assert.deepEqual(profile.events('agent.session.turn').map(e => e.data.session), ['s']);
+  const mine = {owner: 'P1', lessor: 'CALLER'};
+  b.publish(mine, 'session.turn', {session: 's'}); b.publish({...mine, owner: 'P2'}, 'session.turn', {session: 'foreign'}); await tick();
+  assert.deepEqual(profile.events('agent.session.turn'), [{event: 'agent.session.turn', data: {session: 's'}, to: ['CALLER', 'CALLER/*']}]);
   w.connections.find(c => c.open).close(); await tick(); await tick();
-  b.publish('P1', 'sessions.changed', {session: 's2'}); await tick();
+  b.publish(mine, 'sessions.changed', {session: 's2'}); await tick();
   assert.deepEqual(profile.events('agent.sessions.changed').map(e => e.data.session), ['s2']);
 });
 

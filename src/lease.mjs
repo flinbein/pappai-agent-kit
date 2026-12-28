@@ -1,5 +1,8 @@
 import { MethodError } from './runtime.mjs';
 
+/** Everybody in whose name a method is called: a scheduler calls for the author of a task. What belongs to somebody must belong to each. */
+export const callersOf = call => [call.from, ...(call.restrictedBy ?? []).map(r => r.lessor ?? r.id)];
+
 /**
  * A lease that the caller of a method named by its ID. Without this check a caller could make the APP work through
  * a lease that somebody else gave it. Returns the data of $.lease.get.
@@ -15,9 +18,8 @@ export async function checkLease(runtime, {lease, call, self, delegate = false})
     if (['pappai.permission_denied', 'pappai.not_found', 'pappai.invalid_input'].includes(e.code)) throw refused();
     throw e;
   }
-  // A scheduler calls for the author of a task: the lease must belong to both, or the author could name one of the scheduler's.
-  const callers = [call.from, ...(call.restrictedBy ?? []).map(r => r.lessor ?? r.id)];
-  if (node.type !== 'lease' || callers.some(c => c !== node.parentId) || !data.to.includes(self)) throw refused();
+  // Otherwise the author of a task could name a lease of the scheduler.
+  if (node.type !== 'lease' || callersOf(call).some(c => c !== node.parentId) || !data.to.includes(self)) throw refused();
   if (data.suspended) throw new MethodError('lease_suspended', 'The lease is suspended');
   if (delegate && !data.delegate) throw new MethodError('lease_delegate', 'The lease must allow delegation');
   return data;

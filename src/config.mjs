@@ -65,14 +65,14 @@ export function validateConfig(value, {imagegen: draws = false} = {}) {
   if (defaults.strict !== undefined) c.flag(defaults.strict, '/defaults/strict');
   if (limits !== undefined) {
     if (profile) c.fail('/limits', 'only the APP that holds the account sets limits');
-    c.fields(limits, '/limits', ['maxSessionSize', 'maxActiveTurns']);
+    c.fields(limits, '/limits', ['maxSessionSize', 'maxActiveTurns', 'unboundDays']);
     if (limits.maxSessionSize !== undefined && parseSize(limits.maxSessionSize) === null) c.fail('/limits/maxSessionSize', 'expected a size such as "200MB"');
-    if (limits.maxActiveTurns !== undefined && !(Number.isSafeInteger(limits.maxActiveTurns) && limits.maxActiveTurns > 0)) c.fail('/limits/maxActiveTurns', 'expected a number above 0');
+    for (const k of ['maxActiveTurns', 'unboundDays']) if (limits[k] !== undefined && !(Number.isSafeInteger(limits[k]) && limits[k] > 0)) c.fail(`/limits/${k}`, 'expected a whole number above 0');
   }
   return {
     ...(account !== undefined ? {account} : {}), mcp, pappai, ...(draws ? {imagegen} : {}),
     defaults: {strict: false, skills: [], ...defaults, project: {instructions: true, skills: true, ...defaults.project}},
-    ...(account === 'self' || limits ? {limits: {maxSessionSize: '200MB', maxActiveTurns: 4, ...limits}} : {}),
+    ...(account === 'self' || limits ? {limits: {maxSessionSize: '200MB', maxActiveTurns: 4, unboundDays: 30, ...limits}} : {}),
   };
 }
 
