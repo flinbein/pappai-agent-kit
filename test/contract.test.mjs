@@ -21,11 +21,11 @@ test('a session lease is an ordinary field, never a lease for the call', () => {
   assert.deepEqual(features['agent.session.create'].schema.input.required, ['lease']);
   const twin = features['account.session.create'].schema.input;
   assert.deepEqual([twin.required, twin.properties.lease], [['userLease'], undefined]);
-  for (const n of ['create', 'send', 'run', 'fork']) assert.ok(features[`account.session.${n}`].schema.input.properties.mcpLease, n);
+  for (const n of ['create', 'send', 'run', 'fork', 'compact']) assert.ok(features[`account.session.${n}`].schema.input.properties.mcpLease, n);
 });
 
 test('a profile says for whom it asks, everybody else cannot', () => {
-  for (const n of ['list', 'get', 'history', 'send', 'run', 'interrupt', 'turn.get', 'rename', 'settings.set', 'fork', 'handoff', 'delete']) {
+  for (const n of ['list', 'get', 'history', 'send', 'run', 'interrupt', 'turn.get', 'rename', 'settings.set', 'fork', 'compact', 'handoff', 'delete']) {
     const own = features[`agent.session.${n}`].schema.input, twin = features[`account.session.${n}`].schema.input;
     assert.deepEqual([own.properties.callers, twin.required.includes('callers')], [undefined, true], n);
   }

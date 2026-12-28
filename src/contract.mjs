@@ -41,6 +41,7 @@ const SESSION = {
   rename: ['Change the title of a session.', {session, title: string}, ['session', 'title'], {}],
   'settings.set': ['Change the model or the effort from the next turn on.', {session, settings: object({model: string, effort: string})}, ['session', 'settings'], {}],
   fork: ['Copy a session with its lease, up to a turn or whole.', {session, turn: string, title: string, settings}, ['session'], {}, 'start'],
+  compact: ['Replace the history that the model sees by a summary, in a turn of its own. What people read of the history stays, and the size of the session does not shrink.', {session}, ['session'], {}, 'start'],
   handoff: ['Write a summary that a new session can start from.', {session}, ['session'], {streams: STREAM_OUT, timeoutMs: null}, 'start'],
   delete: ['Delete a session with its history.', {session}, ['session'], {}],
 };

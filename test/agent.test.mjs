@@ -76,7 +76,7 @@ function backend(name) {
       send: async (row, x) => { log.push(['send', row.session, x]); return {turn: 'T', started: true}; },
       run: async (row, x) => { log.push(['run', row.session, x]); return new Promise(r => x.signal.addEventListener('abort', () => { log.push(['left']); r({turn: 'T', status: 'working'}); })); },
       interrupt: async row => { log.push(['interrupt', row.session]); }, delete: async row => { index.remove(row.session); }, rename: async (row, t) => { log.push(['rename', t]); }, set: async () => {}, fork: async (row, x) => { log.push(['fork', x]); return {session: 'F'}; },
-      handoff: async () => 'SUMMARY', execute: async x => { log.push(['execute', x]); return {output: `did ${x.input}`}; }, leaseClosed: async l => { log.push(['closed', l]); }, leaseSuspended: async l => { log.push(['suspended', l]); },
+      compact: async (row, x) => { log.push(['compact', row.session, x]); return {turn: 'C'}; }, handoff: async () => 'SUMMARY', execute: async x => { log.push(['execute', x]); return {output: `did ${x.input}`}; }, leaseClosed: async l => { log.push(['closed', l]); }, leaseSuspended: async l => { log.push(['suspended', l]); },
     },
     async stop({finish = false} = {}) { this.stopped++; this.finished = finish; index.close(); }};
   return b;
@@ -174,13 +174,23 @@ test('a caller works only with the sessions of its own leases, here and through 
     const {sessions} = await a.call('agent.session.list');
     assert.ok(sessions.includes(own) && !sessions.includes(foreign) && !sessions.includes(`${own}-unbound`), `${sessions}`);
     const refused = {code: 'agent.session_not_found', message: 'No such session'};
-    for (const [method, input] of [['get'], ['history'], ['send', {input: 'x'}], ['run', {input: 'x'}], ['interrupt'], ['turn.get', {turn: 'T'}], ['rename', {title: 'x'}], ['settings.set', {settings: {}}], ['fork'], ['handoff'], ['delete']])
+    for (const [method, input] of [['get'], ['history'], ['send', {input: 'x'}], ['run', {input: 'x'}], ['interrupt'], ['turn.get', {turn: 'T'}], ['rename', {title: 'x'}], ['settings.set', {settings: {}}], ['fork'], ['compact'], ['handoff'], ['delete']])
       for (const session of [foreign, `${own}-unbound`, 'none']) await assert.rejects(a.call(`agent.session.${method}`, {session, ...input}), refused, method);
     // A scheduler that calls for the owner of a session is not the owner.
     await assert.rejects(a.call('agent.session.get', {session: own}, {from: 'CRON', restrictedBy: [{id: 'CALLER', type: 'user'}]}), refused);
     await assert.rejects(a.call('agent.session.get', {session: own}, {restrictedBy: [{id: 'OTHER', type: 'user'}]}), refused);
     assert.deepEqual((await a.call('agent.session.list', {}, {restrictedBy: [{id: 'OTHER', type: 'user'}]})).sessions, []);
     assert.equal((await a.call('agent.session.get', {session: foreign}, {from: 'OTHER'})).session, foreign);
+  }
+});
+
+test('a session is compacted with the access of who asks, here and through a profile', async t => {
+  const {w, main, profile, backend: b} = await pair(t);
+  w.lease('SM', 'CALLER', ['MAIN']);
+  for (const [a, lease] of [[main, 'SM'], [profile, 'S']]) {
+    const {session} = await a.call('agent.session.create', {lease}), {access} = b.log.at(-1)[1];
+    assert.deepEqual(await a.call('agent.session.compact', {session}), {turn: 'C'});
+    assert.deepEqual(b.log.at(-1), ['compact', session, {access}]);
   }
 });
 

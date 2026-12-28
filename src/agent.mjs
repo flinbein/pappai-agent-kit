@@ -11,7 +11,7 @@ import { createVisit } from './visit.mjs';
 
 // The input travels in one line of the protocol, 16 MiB.
 const INPUT_LIMIT = 4 * 2 ** 20;
-const LOADS = new Set(['session.create', 'session.send', 'session.run', 'session.fork', 'session.handoff', 'execute', 'terminal']);
+const LOADS = new Set(['session.create', 'session.send', 'session.run', 'session.fork', 'session.compact', 'session.handoff', 'execute', 'terminal']);
 // These may run for long: each gets a connection of its own, whose end cancels them.
 const LONG = new Set(['session.run', 'session.handoff', 'execute']);
 const NEUTRAL = {project: {instructions: true, skills: true}, skills: []};
@@ -247,6 +247,7 @@ export function createAgent({runtime, self, config, provider, startBackend, conn
       case 'session.send': return sessions.send(row, {input, ...rest, access: own});
       case 'session.run': return sessions.run(row, {input, ...rest, access: own, signal});
       case 'session.fork': return sessions.fork(row, {...rest, access: own});
+      case 'session.compact': return sessions.compact(row, {access: own});
       case 'session.handoff': return {output: await sessions.handoff(row, {signal})};
       case 'session.interrupt': await sessions.interrupt(row); return {};
       case 'session.rename': await sessions.rename(row, rest.title); return {};
@@ -381,7 +382,7 @@ export function createAgent({runtime, self, config, provider, startBackend, conn
     models: async () => (mode() === 'lease' ? link ? await link.call('account.models', {}) : {models: []} : mode() ? await models() : {models: []}).models,
   };
 
-  const names = ['session.create', 'session.list', 'session.get', 'session.history', 'session.send', 'session.run', 'session.interrupt', 'session.turn.get', 'session.rename', 'session.settings.set', 'session.fork', 'session.handoff', 'session.delete', 'execute'];
+  const names = ['session.create', 'session.list', 'session.get', 'session.history', 'session.send', 'session.run', 'session.interrupt', 'session.turn.get', 'session.rename', 'session.settings.set', 'session.fork', 'session.compact', 'session.handoff', 'session.delete', 'execute'];
   const methods = {
     'agent.status': status,
     'agent.config.get': async () => { const {config: c, version} = config.get(); return {config: c, version}; },
