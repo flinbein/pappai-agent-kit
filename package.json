@@ -26,7 +26,7 @@
   "files": ["bin/", "src/"],
   "publishConfig": {"access": "public"},
   "scripts": {"test": "node --experimental-ffi --no-warnings --test --test-timeout=20000 \"test/*.test.mjs\""},
-  "peerDependencies": {"@flinbein/pappai-tui": "^0.1.2"},
+  "peerDependencies": {"@flinbein/pappai-tui": "^0.1.3"},
   "peerDependenciesMeta": {"@flinbein/pappai-tui": {"optional": true}},
-  "devDependencies": {"@flinbein/pappai-tui": "^0.1.2"}
+  "devDependencies": {"@flinbein/pappai-tui": "^0.1.3"}
 }
