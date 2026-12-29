@@ -64,7 +64,7 @@ export async function serveTerminals({agent, socketPath = TERMINAL_SOCKET, log =
 }
 
 /** How the terminal shows images: SIXEL is among its device attributes, and one with the protocol of kitty answers a trial
- *  image before them. */
+ *  image before them. U=1: the terminal of the panel shows only images that are placed with characters, and answers only for them. */
 async function showsImages(stdin, stdout, ms) {
   if (!stdin.isTTY) return {};
   let answer = '', timer;
@@ -74,7 +74,7 @@ async function showsImages(stdin, stdout, ms) {
     const finish = v => { clearTimeout(timer); stdin.off('data', heard); stdin.pause(); resolve(v); };
     timer = setTimeout(finish, ms, {});
     stdin.on('data', heard);
-    stdout.write('\x1b_Gi=31,s=1,v=1,a=q,t=d,f=24;AAAA\x1b\\\x1b[c');
+    stdout.write('\x1b_Gi=31,s=1,v=1,a=q,U=1,t=d,f=24;AAAA\x1b\\\x1b[c');
   });
   stdin.setRawMode(false);
   return found;
