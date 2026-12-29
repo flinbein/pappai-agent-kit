@@ -86,6 +86,8 @@ The form needs Node 26.4 or newer and `@flinbein/pappai-tui` as a dependency of 
 
 For the page Account the backend gives `account: {signIn, status(), start(), cancel(), logout()}`. `start()` returns `{url, userCode, expiresAt}`; `signIn` is the same while the sign-in waits, `{error}` after one that failed and `null` otherwise. `models()` gives `[{id, name, description?, efforts, defaultEffort?, isDefault?}]` for `agent.models` and the page Settings; without it the names are typed.
 
+The methods `account.*` have the same names in every agent APP, so `account.status` also tells `provider`. A profile that got a lease to the account of another provider refuses it: its state is `wrong_provider`, and the form does not offer it.
+
 The method accepts a lease for the call. A new session then has no lease of its own and works with what the call lends; without it the person chooses a lasting lease. The form sees every session of the APP, of a profile only its own: the right to call the method is the right to all of them, and to the settings and the account of the APP.
 
 ## MCP bridge

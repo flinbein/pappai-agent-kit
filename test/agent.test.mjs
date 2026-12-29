@@ -264,6 +264,23 @@ test('the state of a profile names what is wrong with its account', async t => {
   void main;
 });
 
+test('the account of another provider is no account for a profile', async t => {
+  const w = workspace(), main = await app(t, w, 'MAIN', {account: 'self'});
+  assert.equal((await main.call('account.status', {}, {lease: 'X', holder: 'P'})).provider, 'codex');
+  main.local[0].accountStatus = {state: 'ok', label: 'me', provider: 'other'};
+  w.lease('P1', 'MAIN', ['PROFILE']);
+  const profile = await app(t, w, 'PROFILE', {account: {lease: 'P1'}}), hint = 'This is an account of other, and this APP needs one of codex';
+  assert.deepEqual((await profile.call('agent.status')).account, {mode: 'lease', lease: 'P1', state: 'wrong_provider', hint});
+  const {warnings} = await profile.call('agent.config.set', {config: {account: {lease: 'P1'}}});
+  assert.deepEqual(warnings.map(x => [x.field, x.code, x.hint]), [['/account', 'wrong_provider', hint]]);
+  await assert.rejects(profile.call('agent.session.list'), {code: 'account_unavailable', message: /account of other/});
+  // The form does not offer it, and names the reason when somebody chooses it all the same.
+  const v = await visit(profile);
+  assert.deepEqual(await v.accounts(), []);
+  await assert.rejects(v.use({lease: 'P1'}), {code: 'account_unavailable', message: /account of other/});
+  assert.ok(w.connections.every(c => !c.open), 'no connection stays');
+});
+
 test('a missing permission is named where it is needed', async t => {
   const {w, profile} = await pair(t, {mcp: [{node: 'GH'}]});
   w.lease('CLOSED', 'CALLER', ['PROFILE'], {delegate: false});

@@ -73,7 +73,7 @@ export function createAgent({runtime, self, config, provider, startBackend, conn
   // ---- The account of another APP
 
   const unconfigured = () => new MethodError('unconfigured', 'This APP has no account yet: sign in, or set `account` with agent.config.set');
-  const accountError = state => new MethodError('account_unavailable', `The account is not available: ${state}. ${HINTS[state]}`, {state});
+  const accountError = (state, hint = HINTS[state]) => new MethodError('account_unavailable', `The account is not available: ${state}. ${hint}`, {state, hint});
   const stateOf = e => ({'pappai.not_found': 'lease_missing', 'pappai.permission_denied': 'lease_missing', 'pappai.lease_revoked': 'lease_missing', 'pappai.invalid_input': 'lease_missing'})[e.code] ?? 'main_unreachable';
   /** The lease of the main APP: {main} or {state} when it cannot be used. */
   async function readLease1(lease) {
@@ -97,16 +97,20 @@ export function createAgent({runtime, self, config, provider, startBackend, conn
         const peer = this.#peer = await open(this.lease, m => this.#heard(m));
         if (this.#closed) { peer.close(); throw accountError('main_unreachable'); }
         void peer.closed.then(() => { if (this.#peer === peer) { this.#peer = null; this.#opening = null; this.#again(); } });
+        // The methods of every provider have the same names. An APP that cannot tell its own yet is not refused.
+        const other = await peer.request('call', {node: main, method: 'account.status', input: {}}).then(s => s.provider ?? provider.name, () => provider.name);
+        if (other !== provider.name) throw accountError('wrong_provider', `This is an account of ${other}, and this APP needs one of ${provider.name}`);
         await peer.request('subscriptions.add', {subscriptions: [{id: 'account', node: main}]});
         this.#attempt = 0;
         return peer;
-      } catch (e) { this.#opening = null; throw e.code === 'account_unavailable' ? e : accountError(stateOf(e)); }
+      } catch (e) { this.#opening = null; this.#drop(); throw e.code === 'account_unavailable' ? e : accountError(stateOf(e)); }
     }
     #heard(m) {
       if (m.method !== '$.event' || m.params.from !== this.main) return;
       const {name, data} = m.params;
       if (name === 'agent.status.changed') void statusChanged(); else if (name.startsWith('account.')) { const {lessor, ...rest} = data; void publishTo(lessor, name.slice('account.'.length), rest); }
     }
+    #drop() { const peer = this.#peer; this.#peer = null; peer?.close(); }
     #again() {
       if (this.#closed) return;
       clearTimeout(this.#timer);
@@ -283,7 +287,7 @@ export function createAgent({runtime, self, config, provider, startBackend, conn
 
   async function accountState({account}) {
     if (!account) return {mode: null, state: 'unconfigured'};
-    const read = async run => { try { const {version: _, ...status} = await run(); return status; } catch (e) { return {state: e.data?.state ?? 'error', ...(e.data?.state ? {} : {hint: e.message})}; } };
+    const read = async run => { try { const {version: _, provider: __, ...status} = await run(); return status; } catch (e) { const known = e.data?.state; return {state: known ?? 'error', ...(!known ? {hint: e.message} : HINTS[known] ? {} : {hint: e.data.hint})}; } };
     if (account === 'self') return {mode: 'self', ...await read(async () => (await local()).status())};
     const {state} = await readLease1(account.lease);
     if (state) return {mode: 'lease', lease: account.lease, state};
@@ -312,7 +316,7 @@ export function createAgent({runtime, self, config, provider, startBackend, conn
       if (state) warn('/account', state, HINTS[state]);
       else {
         const found = await accountState(c);
-        if (HINTS[found.state]) warn('/account', found.state, HINTS[found.state]); else if (found.state === 'error') warn('/account', 'error', found.hint);
+        if (HINTS[found.state]) warn('/account', found.state, HINTS[found.state]); else if (found.hint) warn('/account', found.state, found.hint);
         const lacks = await accountRule(c, main);
         if (lacks) warn('/account', 'permission_denied', permission(lacks));
       }
@@ -388,7 +392,7 @@ export function createAgent({runtime, self, config, provider, startBackend, conn
     'agent.config.get': async () => { const {config: c, version} = config.get(); return {config: c, version}; },
     'agent.config.set': setConfig,
     'agent.models': async () => { if (!mode()) throw unconfigured(); return {models: await central.models()}; },
-    'account.status': async (_, ctx) => { asProfile(ctx); return (await local()).status(); },
+    'account.status': async (_, ctx) => { asProfile(ctx); return {provider: provider.name, ...await (await local()).status()}; },
     'account.models': async (_, ctx) => { asProfile(ctx); return models(); },
     ...Object.fromEntries(names.flatMap(n => [[`agent.${n}`, user(n)], [`account.${n}`, account(n)]])),
   };
