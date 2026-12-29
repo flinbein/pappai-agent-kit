@@ -7,6 +7,7 @@ Building blocks for [pappai](https://github.com/flinbein/pappai) APPs that run o
 - [`files`](#files-of-a-lease): reads and writes files with the rights of a lease.
 - [`terminal`](#terminals): methods that run a program on the caller's terminal.
 - [`bridge`](#mcp-bridge): an MCP server for an agent over a streaming method, which reconnects.
+- [`mcp`](#mcp-servers-of-a-session): all MCP servers of a session, with names, a check and the tools of pappai.
 
 ## Runtime
 
@@ -97,3 +98,12 @@ pappai-mcp-bridge --node MCP_APP --lease LEASE --tools '{"allow": ["search_*"]}'
 When the connection closes, the bridge opens another one with growing delays and repeats `initialize`. Requests in flight fail and are never sent again, because the server may have carried them out. Requests that arrive meanwhile wait up to 30 seconds. A refusal that cannot pass, such as a missing permission or a revoked lease, ends the bridge with status 1. Its log goes to stderr.
 
 `createBridge` and `pappaiCall` from `@flinbein/pappai-agent-kit/bridge` do the same inside a process.
+
+## MCP servers of a session
+
+`openServers({lease, mcpLease, mcp, pappai, names})` from `@flinbein/pappai-agent-kit/mcp` connects the MCP connections of an APP and, with `pappai`, the tools of pappai through the lease of the session. The agent APP decides how its program reaches them.
+
+- `probe()` connects every connection once, names it after its server and gives `{node, ok, error?}` for the answer of `agent.session.create`. Keep `names` with the session: a server must not change its name.
+- `servers` are `{name, node?, upstream}`; `upstream.request(method, params, signal)` gives `{result}` or `{error}`. `upstream.onTools` hears that the tools changed, also after a reconnection.
+- `bind(session)` starts the tools of pappai, whose calls carry the tag `session=ID`. `close()` ends everything.
+- It asks for `pappai_send_file` and `pappai_request_file`, which need a pappai that knows them.

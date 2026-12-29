@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { OperationError } from '../src/runtime.mjs';
-import { findSkills } from '../src/project.mjs';
+import { findSkills, readInstructions } from '../src/project.mjs';
 
 /** A lease that opens these files; `closed` paths are refused. */
 function files(paths, closed = []) {
@@ -50,4 +50,17 @@ test('what the lease does not open is named, and does not stop the rest', async 
 
 test('without a working directory there is no project', async () => {
   assert.deepEqual(await findSkills(files([skill('/x/b')]), {project: on, skills: ['/x']}), {skills: [{name: 'b', path: '/x/b', project: false}], hidden: [], warnings: []});
+});
+
+test('instructions come from every folder of the project, the root first, and CLAUDE.md only where AGENTS.md is missing', async () => {
+  const text = {'/AGENTS.md': 'outside', '/w/.git/HEAD': '', '/w/AGENTS.md': ' root \n', '/w/CLAUDE.md': 'no', '/w/a/CLAUDE.md': 'middle', '/w/a/b/AGENTS.md': 'near'};
+  const f = {...files(Object.keys(text)), read: async path => { if (!(path in text)) throw new OperationError({code: 'pappai.not_found'}); return Buffer.from(text[path]); }};
+  const read = more => readInstructions(f, {cwd: '/w/a/b', project: on, ...more});
+  assert.deepEqual(await read(), [{path: '/w/AGENTS.md', text: 'root'}, {path: '/w/a/CLAUDE.md', text: 'middle'}, {path: '/w/a/b/AGENTS.md', text: 'near'}]);
+  assert.deepEqual(await read({project: {...on, instructions: false}}), []);
+  assert.deepEqual(await read({cwd: undefined}), []);
+  text['/w/a/CLAUDE.md'] = 'я'.repeat(40_000);
+  const cut = await read();
+  assert.deepEqual([cut.length, cut[1].text.includes('\ufffd')], [2, false]);
+  assert.ok(Buffer.byteLength(cut[0].text + cut[1].text) <= 32 * 1024);
 });
