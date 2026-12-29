@@ -12,6 +12,7 @@
     "./runtime": "./src/runtime.mjs",
     "./lease": "./src/lease.mjs",
     "./bridge": "./src/bridge.mjs",
+    "./instructions": "./src/instructions.mjs",
     "./mcp": "./src/mcp.mjs",
     "./lines": "./src/lines.mjs",
     "./config": "./src/config.mjs",

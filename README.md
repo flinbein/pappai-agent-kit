@@ -8,6 +8,7 @@ Building blocks for [pappai](https://github.com/flinbein/pappai) APPs that run o
 - [`terminal`](#terminals): methods that run a program on the caller's terminal.
 - [`bridge`](#mcp-bridge): an MCP server for an agent over a streaming method, which reconnects.
 - [`mcp`](#mcp-servers-of-a-session): all MCP servers of a session, with names, a check and the tools of pappai.
+- `instructions`: what every session is told about pappai, and the request for a summary that another agent can start from.
 
 ## Runtime
 
