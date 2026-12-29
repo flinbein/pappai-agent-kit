@@ -22,10 +22,10 @@ async function world(t, {lent = {}, sessions = [], leases = [], folder = async (
     folder: async x => { w.log.push(['folder', x]); return folder(x); },
     remove: async x => { w.log.push(['remove', x]); w.sessions = w.sessions.filter(r => r.session !== x.session); },
     state: async () => { if (w.stateFails) throw new Error('away'); return structuredClone(w.state); },
-    ...Object.fromEntries(['save', 'signIn', 'cancelSignIn', 'signOut', 'accounts', 'use', 'share', 'unshare', 'shares', 'models', 'nodes', 'folders', 'tools'].map(op => [op, async x => { w.log.push([op, x]); return answers[op]?.(x, w) ?? (['accounts', 'shares', 'models', 'nodes', 'folders', 'tools'].includes(op) ? [] : {}); }])),
+    ...Object.fromEntries(['save', 'interrupt', 'signIn', 'cancelSignIn', 'signOut', 'accounts', 'use', 'share', 'unshare', 'shares', 'models', 'nodes', 'folders', 'tools'].map(op => [op, async x => { w.log.push([op, x]); return answers[op]?.(x, w) ?? (['accounts', 'shares', 'models', 'nodes', 'folders', 'tools'].includes(op) ? [] : {}); }])),
     open: async x => { w.log.push(['open', x]); return {command: 'prog', args: [], warnings: [], close: async () => { w.log.push(['close']); }, ...await open(x, w)}; },
   };
-  w.shell = openForm(s.renderer, {form: {title: 'Codex', self: 'ME', lent}, api, searchMs: 10, pollMs: 10, run: async x => { w.log.push(['run']); await run(x, w); }, onExit: () => { w.exits++; }});
+  w.shell = openForm(s.renderer, {form: {title: 'Codex', self: 'ME', lent}, api, searchMs: 10, waitMs: 10, pollMs: 10, run: async x => { w.log.push(['run']); await run(x, w); }, onExit: () => { w.exits++; }});
   w.of = name => w.log.filter(([n]) => n === name).map(([, x]) => x);
   w.see = async what => { for (let i = 0; i < 100; i++) { const f = (await s.frame()).replace(/[\s│┃]+/g, ' '); if (typeof what === 'string' ? f.includes(what) : what.test(f)) return f; await sleep(10); } assert.fail(`${what} did not appear:\n${await s.frame()}`); };
   w.until = async fn => { for (let i = 0; i < 200; i++) { if (fn()) return; await sleep(10); } assert.fail('timeout'); };
@@ -400,4 +400,33 @@ test('a change of somebody else is taken in, and what the user typed is kept', a
 test('the pages fit a narrow window', async t => {
   const w = await world(t, {size: {width: 60, height: 20}, state: stateOf({mcp: [{node: 'GH'}]}, {mcp: [{node: 'GH', state: 'permission_denied', hint: 'needs a rule'}]}), answers: {nodes: () => NODES}});
   for (const [page, text] of [['account', 'Signed in'], ['connections', 'github'], ['settings', 'Model'], ['limits', 'Largest session']]) { await go(w, page); await w.see(text); }
+});
+
+test('a session with a running turn opens after it, or after an interruption', async t => {
+  for (const how of ['wait', 'interrupt', 'give up']) {
+    let turn = true;
+    const w = await world(t, {sessions: [row('A')], open: () => { if (turn) throw new MethodError('agent.busy', 'A turn is running', {turn: 'T'}); }, answers: {interrupt: () => { turn = false; }}});
+    await w.see('Title A'); await w.key('enter');
+    await w.until(() => w.shell.ui.focused().key === 'open:A');
+    await w.press('open:A');
+    await w.see('The agent is working in this session');
+    await w.key('tab'); if (how === 'interrupt') await w.key('tab');
+    await w.key('enter');
+    if (how === 'interrupt') { await w.until(() => w.of('run').length); assert.deepEqual(w.of('interrupt'), [{session: 'A'}]); continue; }
+    await w.see('Waiting for the end of the turn');
+    if (how === 'give up') { await w.key('escape'); const n = w.of('open').length; await sleep(60); assert.ok(w.of('open').length <= n + 1); assert.equal(w.of('run').length, 0); continue; }
+    turn = false;
+    await w.until(() => w.of('close').length);
+    assert.equal(w.of('run').length, 1);
+    assert.ok(!(await w.see('Title A')).includes('Waiting'));
+  }
+});
+
+test('a program of its own signs in where the provider has one', async t => {
+  const w = await world(t, {state: {account: {mode: null, state: 'unconfigured'}}, answers: {signIn: () => ({window: true})}, run: (_, w) => { w.state.account = {mode: 'self', state: 'ok'}; }});
+  await w.press('signIn');
+  await w.until(() => w.of('close').length);
+  assert.deepEqual(w.of('open'), [{signIn: true}]);
+  await w.see('Signed in.');
+  w.state.account = {mode: 'self', state: 'login_required'};
 });

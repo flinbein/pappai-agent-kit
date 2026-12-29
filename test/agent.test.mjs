@@ -82,11 +82,11 @@ function backend(name) {
   return b;
 }
 
-async function app(t, w, id, config, {imagegen = false} = {}) {
+async function app(t, w, id, config, {imagegen = false, exclusive = false} = {}) {
   const store = new ConfigStore(join(mkdtempSync(join(tmpdir(), 'agent-')), 'config.json'), {validate: c => validateConfig(c, {imagegen})});
   if (config) await store.set({config});
   const runtime = w.runtime(id), local = [];
-  const agent = createAgent({runtime, self: id, config: store, provider: {name: 'codex', title: 'Codex', version: '1', imagegen}, connectLease: w.connectLease(id), delays: [5],
+  const agent = createAgent({runtime, self: id, config: store, provider: {name: 'codex', title: 'Codex', version: '1', imagegen, exclusive}, connectLease: w.connectLease(id), delays: [5],
     // The script of the real one takes the first folder that it can enter.
     findFolder: async (lease, folders) => [...folders, w.homes[lease]].find(f => f && (w.open[lease]?.includes(f) ?? true)) ?? null,
     startBackend: async (publish, limits) => { const b = backend(id); b.publish = publish; b.limits = limits; local.push(b); return b; }, log: () => {}});
@@ -558,4 +558,34 @@ test('the form opens when the main APP is away, and tells it', async t => {
   const v = await visit(profile);
   assert.equal((await v.state()).account.state, 'lease_suspended');
   await assert.rejects(v.list({}), {code: 'account_unavailable'});
+});
+
+test('an account that signs in with a program of its own gets a window for it', async t => {
+  const a = await app(t, workspace(), 'A', {mcp: []}), v = await visit(a), b = await a.agent.local();
+  delete b.account.start;
+  b.accountStatus = {state: 'login_required'};
+  let closed = 0;
+  b.account.open = async () => ({command: 'login', args: ['x'], close: async () => { closed++; }});
+  assert.deepEqual(await v.signIn(), {window: true});
+  const first = await v.open({signIn: true});
+  assert.deepEqual([first.command, first.args], ['login', ['x']]);
+  await first.close();
+  assert.deepEqual([closed, a.store.get().config.account, b.stopped], [1, undefined, 1], 'nobody signed in');
+  const again = await a.agent.local();
+  again.account.open = b.account.open;
+  await (await v.open({signIn: true})).close();
+  assert.equal(a.store.get().config.account, 'self');
+});
+
+test('a session that is at work or open in another window says so before the terminal of the main APP', async t => {
+  const {main, profile, backend: b, w} = await pair(t, {}, {exclusive: true});
+  Object.assign(w.leases.S, ALL);
+  const {session} = await profile.call('agent.session.create', {lease: 'S'}), v = await visit(profile);
+  b.reads.get = row => ({session: row.session, turn: {id: 'T', state: 'working'}});
+  await assert.rejects(v.open({session}), {code: 'agent.busy', data: {turn: 'T'}});
+  await v.interrupt({session});
+  assert.deepEqual(b.log.at(-1), ['interrupt', session]);
+  b.reads.get = row => ({session: row.session, turn: null, window: true});
+  await assert.rejects(v.open({session}), {code: 'agent.session_in_use'});
+  void main;
 });

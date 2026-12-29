@@ -40,9 +40,10 @@ export async function folderTree(read, value) {
  * @param {object} options.api of center.mjs of this package, through the socket
  * @param {(text: string) => string} options.clean
  * @param {() => object} options.shell
+ * @param {(window: object) => Promise<void>} options.run  runs a program while the form is away
  * @param {(what: {account: boolean}) => void} options.onState the state was read; account: it is another account, or its state has changed
  */
-export function createCenterPages({form, api, clean, shell: getShell, onState, pollMs = 2000}) {
+export function createCenterPages({form, api, run, clean, shell: getShell, onState, pollMs = 2000}) {
   const {title} = form;
   let state = null, error = null, draft = null, nodes = null, models = null, accounts = null, shares = null, opened = null, typed = '', polling, redrawing, reading = 0, stopped = false;
   const tools = new Map(), find = new Map();
@@ -134,9 +135,18 @@ export function createCenterPages({form, api, clean, shell: getShell, onState, p
   }
   async function signInHere() {
     if (state.account.mode === 'lease' && await shell().ask('Sign in with an account of this APP? After that its sessions with the account of the other APP are no longer seen here.', [{label: 'Cancel', value: false}, {label: 'Go on', value: true}]) !== true) return;
-    const result = await act('Asking for a code…', () => api.signIn());
+    const result = await act('Opening the sign-in…', () => api.signIn());
+    if (result?.window) return signInOutside();
     if (result?.signedIn) shell().note('This APP is signed in already and uses its own account now.');
     else if (result && shell().page === 'account') shell().refresh('signIn:cancel');
+  }
+  /** The program of the provider asks for the sign-in itself, on this terminal. */
+  async function signInOutside() {
+    const done = await act('Opening the sign-in…', async () => {
+      const window = await api.open({signIn: true});
+      try { await run(window); } finally { await window.close(); }
+    });
+    if (done) shell().note(signedIn() ? 'Signed in.' : 'Not signed in.', signedIn() ? 'info' : 'warn');
   }
   async function signOut() {
     const others = shares?.length ? ` The ${shares.length === 1 ? 'APP' : `${shares.length} APPs`} that this account is shared with cannot work either.` : '';

@@ -8,7 +8,7 @@ import { readLines } from './lines.mjs';
 import { MethodError } from './runtime.mjs';
 
 /** What a form may ask, besides open and close. */
-const REQUESTS = ['list', 'leases', 'folder', 'remove', 'state', 'save', 'signIn', 'cancelSignIn', 'signOut', 'accounts', 'use', 'share', 'unshare', 'shares', 'models', 'nodes', 'folders', 'tools'];
+const REQUESTS = ['list', 'leases', 'folder', 'remove', 'interrupt', 'state', 'save', 'signIn', 'cancelSignIn', 'signOut', 'accounts', 'use', 'share', 'unshare', 'shares', 'models', 'nodes', 'folders', 'tools'];
 export const TERMINAL_SOCKET = '/tmp/pappai-agent.sock';
 
 const failure = (e, log) => {
@@ -63,17 +63,18 @@ export async function serveTerminals({agent, socketPath = TERMINAL_SOCKET, log =
   return {close: async () => { for (const s of sockets) s.destroy(); await new Promise(r => server.close(r)); }};
 }
 
-/** Whether the terminal shows SIXEL images; it says so in its device attributes. */
+/** How the terminal shows images: SIXEL is among its device attributes, and one with the protocol of kitty answers a trial
+ *  image before them. */
 async function showsImages(stdin, stdout, ms) {
-  if (!stdin.isTTY) return false;
+  if (!stdin.isTTY) return {};
   let answer = '', timer;
   stdin.setRawMode(true);
   const found = await new Promise(resolve => {
-    const heard = d => { answer += d.toString('latin1'); const m = /\x1b\[\?([\d;]*)c/.exec(answer); if (m) finish(m[1].split(';').slice(1).includes('4')); };
+    const heard = d => { answer += d.toString('latin1'); const m = /\x1b\[\?([\d;]*)c/.exec(answer); if (m) finish({sixel: m[1].split(';').slice(1).includes('4'), kitty: answer.includes('\x1b_Gi=31;OK')}); };
     const finish = v => { clearTimeout(timer); stdin.off('data', heard); stdin.pause(); resolve(v); };
-    timer = setTimeout(finish, ms, false);
+    timer = setTimeout(finish, ms, {});
     stdin.on('data', heard);
-    stdout.write('\x1b[c');
+    stdout.write('\x1b_Gi=31,s=1,v=1,a=q,t=d,f=24;AAAA\x1b\\\x1b[c');
   });
   stdin.setRawMode(false);
   return found;
@@ -115,18 +116,21 @@ function talk(socket) {
 
 /**
  * In the process of a call. Returns the exit status of the program; a refusal is a MethodError.
- * `{{TERM}}` in its arguments becomes the name of the terminal, xterm-sixel for one that shows images.
+ * `{{TERM}}` in its arguments becomes the name of the terminal, xterm-sixel for one that shows SIXEL images, and
+ * `{{KITTY}}` becomes 1 for one with the images of kitty, otherwise nothing.
  * openForm(form, api, {signal, gone}) shows the form of a method that has one, and returns the status when it is left.
  */
 export async function runTerminal({input, call, socketPath = TERMINAL_SOCKET, stdin = process.stdin, stdout = process.stdout, env = process.env, spawn = spawnChild, openForm = showForm, signal = new AbortController().signal, connectMs = 10_000, askMs = 1000, noticeMs = 3000}) {
   const socket = await reach(socketPath, connectMs);
   const {ask, gone} = talk(socket);
   const aborted = new Promise(r => { if (signal.aborted) r(); signal.addEventListener('abort', r, {once: true}); });
-  let term;
+  let shows;
+  const look = async () => shows ??= await showsImages(stdin, stdout, askMs).then(({sixel, kitty}) => ({TERM: sixel ? 'xterm-sixel' : env.TERM || 'xterm-256color', KITTY: kitty ? '1' : ''}));
   const open = async what => {
     const {command, args, ...window} = await ask('open', what);
-    if (args.some(a => a.includes('{{TERM}}'))) term ??= await showsImages(stdin, stdout, askMs) ? 'xterm-sixel' : env.TERM || 'xterm-256color';
-    return {command, args: args.map(a => a.replaceAll('{{TERM}}', term)), ...window};
+    const place = /\{\{(TERM|KITTY)\}\}/g;
+    if (args.some(a => a.search(place) >= 0)) await look();
+    return {command, args: args.map(a => a.replaceAll(place, (_, name) => shows[name])), ...window};
   };
   // A call that has ended does not wait for an answer.
   const or = promise => Promise.race([promise, aborted]);
@@ -136,7 +140,7 @@ export async function runTerminal({input, call, socketPath = TERMINAL_SOCKET, st
     const {form} = started;
     if (form) {
       // The terminal can only be asked before the form takes it.
-      term = await showsImages(stdin, stdout, askMs) ? 'xterm-sixel' : env.TERM || 'xterm-256color';
+      await look();
       if (signal.aborted) return 130;
       const api = Object.fromEntries(REQUESTS.map(op => [op, (what = {}) => ask(op, what)]));
       return await openForm(form, {...api, open: async what => ({...await open(what), close: () => ask('close')})}, {signal, gone});

@@ -132,3 +132,12 @@ test('a form hears that its program must end, and that the APP is gone', async t
     return 0;
   }});
 });
+
+test('a program learns whether the terminal has the images of kitty', async t => {
+  for (const [reply, kitty] of [['\x1b_Gi=31;OK\x1b\\\x1b[?62;22c', '1'], ['\x1b[?62;4;22c', '']]) {
+    const w = await world(t, () => ({args: ['--env', 'IMAGES={{KITTY}}']})), done = w.run({reply}), {args, c} = await w.child();
+    assert.deepEqual(args, ['--env', `IMAGES=${kitty}`]);
+    c.emit('exit', 0, null);
+    await done;
+  }
+});

@@ -82,9 +82,13 @@ await terminalProcess();
 
 The form needs Node 26.4 or newer and `@flinbein/pappai-tui` as a dependency of the APP.
 
-`agentFeatures` adds the method of the APP and `account.terminal`, with which a profile opens a window of the main APP. The backend of `createAgent` opens the program: `openTerminal({row, access, lent?, cwd?})` gives `{command, args, warnings?, ended?, close()}`. `lent` is the lease of the window and comes only for a session without a lease of its own, `cwd` is its folder when that was chosen. `close()` is called when the program has ended or the call is gone; when `ended` settles, the program is interrupted. `{{TERM}}` in `args` becomes `xterm-sixel` for a terminal that shows images, otherwise the name that the terminal has.
+`agentFeatures` adds the method of the APP and `account.terminal`, with which a profile opens a window of the main APP. The backend of `createAgent` opens the program: `openTerminal({row, access, lent?, cwd?})` gives `{command, args, warnings?, ended?, close()}`. `lent` is the lease of the window and comes only for a session without a lease of its own, `cwd` is its folder when that was chosen. `close()` is called when the program has ended or the call is gone; when `ended` settles, the program is interrupted. `{{TERM}}` in `args` becomes `xterm-sixel` for a terminal that shows SIXEL images, otherwise the name that the terminal has; `{{KITTY}}` becomes `1` for a terminal with the images of kitty, otherwise nothing.
+
+With `provider.exclusive` a session is either at work through the methods or open in one window, as the program of Claude Code needs it. `session.get` then has `window: true` while it is open. Opening answers `agent.session_in_use`, or `agent.busy` with `{turn}`, and the form offers to wait for the end of the turn or to interrupt it. Without it both work at once, as with Codex.
 
 For the page Account the backend gives `account: {signIn, status(), start(), cancel(), logout()}`. `start()` returns `{url, userCode, expiresAt}`; `signIn` is the same while the sign-in waits, `{error}` after one that failed and `null` otherwise. `models()` gives `[{id, name, description?, efforts, defaultEffort?, isDefault?}]` for `agent.models` and the page Settings; without it the names are typed.
+
+An account whose provider signs in with a program of its own has `open()` in place of `start()` and `cancel()`. It gives `{command, args, close?()}`, and the form runs it on the terminal of the person.
 
 The methods `account.*` have the same names in every agent APP, so `account.status` also tells `provider`. A profile that got a lease to the account of another provider refuses it: its state is `wrong_provider`, and the form does not offer it.
 

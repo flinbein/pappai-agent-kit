@@ -22,7 +22,7 @@ function ago(time, now) {
  * @param {Record<string, Function>} options.api of visit.mjs and center.mjs, through the socket
  * @param {(window: object) => Promise<void>} options.run runs the program while the form is away
  */
-export function openForm(renderer, {form, api, run, onExit, searchMs = 250, pollMs}) {
+export function openForm(renderer, {form, api, run, onExit, searchMs = 250, waitMs = 1000, pollMs}) {
   // An APP that becomes a profile needs more of the lease.
   let {lent} = form, lends = lent !== null && !lent.problem;
   const list = {sessions: null, cursor: undefined, search: '', error: null, asked: 0}, folders = new Map();
@@ -73,6 +73,24 @@ export function openForm(renderer, {form, api, run, onExit, searchMs = 250, poll
     if (!leases.find(l => l.id === id).problem) fill('new', {lease: id});
   }
 
+  /** Some sessions open only between turns. Returns the window, or undefined when the user gave up. */
+  async function openFree(session, ask) {
+    const busy = e => e.code === 'agent.busy' && e.data?.turn;
+    try { return await shell.busy('Opening…', ask()); } catch (e) { if (session === undefined || !busy(e)) throw e; }
+    const how = await shell.ask('The agent is working in this session. It opens here when the turn has ended.', [{label: 'Cancel', value: null}, {label: 'Wait', value: 'wait'}, {label: 'Interrupt the turn', value: 'interrupt', kind: 'danger'}]);
+    if (!how) return undefined;
+    let answered = false;
+    if (how === 'interrupt') await shell.busy('Interrupting…', api.interrupt({session}));
+    void shell.ask('Waiting for the end of the turn…', [{label: 'Stop waiting', value: null}]).then(() => { answered = true; });
+    try {
+      while (!answered) {
+        try { return await ask(); } catch (e) { if (!busy(e)) throw e; }
+        await new Promise(r => setTimeout(r, waitMs));
+      }
+      return undefined;
+    } finally { if (!answered) shell.ui.overlay?.dismiss(); }
+  }
+
   /** Opens a session, waits for the end of the program and shows the list as it is then. */
   async function open(key, what) {
     if (opening) return;
@@ -85,7 +103,8 @@ export function openForm(renderer, {form, api, run, onExit, searchMs = 250, poll
         await folderOf(key).ready;
         return api.open({...what(), cwd: folderOf(key).value.trim()});
       };
-      window = await shell.busy('Opening…', ask());
+      window = await openFree(what().session, ask);
+      if (!window) return;
       opened = true;
       if (window.warnings.length) await shell.ask(window.warnings.map(clean).join('\n\n'), [{label: 'Continue', value: true}]);
       await run(window);
@@ -188,7 +207,7 @@ export function openForm(renderer, {form, api, run, onExit, searchMs = 250, poll
     ui.button(page, {key: 'start', label: 'Start', kind: 'primary', onPress: () => void open('new', () => ({...(lends ? {} : {lease}), ...(instructions.trim() ? {instructions} : {})}))});
   }
 
-  const center = createCenterPages({form, api, clean, shell: () => shell, ...(pollMs ? {pollMs} : {}), onState({account, first}) {
+  const center = createCenterPages({form, api, run, clean, shell: () => shell, ...(pollMs ? {pollMs} : {}), onState({account, first}) {
     if (JSON.stringify(center.lent) !== JSON.stringify(lent)) {
       lent = center.lent; lends = lent !== null && !lent.problem;
       if (lends && !folders.has('new')) fill('new', {});

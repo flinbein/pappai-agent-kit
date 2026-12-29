@@ -15,6 +15,8 @@ const LOADS = new Set(['session.create', 'session.send', 'session.run', 'session
 // These may run for long: each gets a connection of its own, whose end cancels them.
 const LONG = new Set(['session.run', 'session.handoff', 'execute']);
 const NEUTRAL = {project: {instructions: true, skills: true}, skills: []};
+/** For a provider whose sessions are either at work or open in a window. */
+export const inUse = () => new MethodError('agent.session_in_use', 'This session is open in a terminal. Try again when it is closed there');
 const HINTS = {lease_missing: 'The lease does not exist or was not given to this APP', lease_suspended: 'The lease is suspended', main_unreachable: 'The main APP is stopped or does not answer'};
 const permission = rule => `This APP, and every team above it that limits permissions, needs ${JSON.stringify(rule)}`;
 
@@ -47,7 +49,8 @@ async function answerText(output, {call, stdout}) {
  * @param {{call: Function, publish: Function, check(action: object): Promise<boolean>}} options.runtime
  * @param {string} options.self the node ID of this APP
  * @param {import('./config.mjs').ConfigStore} options.config
- * @param {{name: string, title: string, version: string, imagegen?: boolean}} options.provider imagegen: its sessions can draw when the configuration allows it
+ * @param {{name: string, title: string, version: string, imagegen?: boolean, exclusive?: boolean}} options.provider imagegen: its sessions can draw when the configuration allows it;
+ *   exclusive: a session is either at work through the methods or open in one window
  * @param {(lease: string, folders: string[]) => Promise<string | null>} [options.findFolder] of visit.mjs, for tests
  * @param {(publish: (of: {owner: string | null, lessor: string | null}, name: string, data: object) => void, limits: () => {maxSessionSize: number, maxActiveTurns: number, unboundDays: number}) => Promise<object>} options.startBackend
  *   gives {status(), index, reads: {list, get, history, turn}, sessions, openTerminal?({row, access, lent?, cwd?}), account?: {signIn, status(), start(), cancel(), logout()}, models?(), stop({finish})};
@@ -196,15 +199,21 @@ export function createAgent({runtime, self, config, provider, startBackend, conn
     return {
       list: page => serve('session.list', {...page, leases: true}, who),
       remove: session => serve('session.delete', {session}, who),
+      interrupt: session => serve('session.interrupt', {session}, who),
       open: ({userLease, windowLease, ...what}) => window({...what, lease: userLease, lent: windowLease}, who),
     };
   };
   const accountThere = call => ({
     list: page => link.call('account.session.list', {...page, callers: null}),
     remove: session => link.call('account.session.delete', {session, callers: null}),
+    interrupt: session => link.call('account.session.interrupt', {session, callers: null}),
     async open({session, cwd, userLease, windowLease, settings: given}) {
       // The program of the main APP writes its errors to the terminal; these reach the form.
-      if (session !== undefined) await link.call('account.session.get', {session, callers: null});
+      if (session !== undefined) {
+        const {turn, window: open} = await link.call('account.session.get', {session, callers: null});
+        if (provider.exclusive && open) throw inUse();
+        if (provider.exclusive && turn?.state === 'working') throw new MethodError('agent.busy', 'A turn is running', {turn: turn.id});
+      }
       const {userLease: lease, ...body} = await forMain('terminal', {session, cwd, lease: userLease ?? windowLease, settings: given}, {call});
       if (lease) body[userLease ? 'userLease' : 'windowLease'] = lease;
       return {command: 'pappai', args: ['--as', link.lease, 'call', link.main, 'account.terminal', JSON.stringify(body), '--tty'], close: async () => {}};
@@ -224,7 +233,9 @@ export function createAgent({runtime, self, config, provider, startBackend, conn
       };
       const visit = await createVisit({runtime, self, call, title: provider.title, cwd: () => settings().defaults.cwd, passes: () => mode() === 'lease',
         account: {list: async x => now().list(x), remove: async x => now().remove(x), open: async x => now().open(x)}, ...(findFolder ? {find: findFolder} : {})});
-      return {...createCenter({runtime, self, call, title: provider.title, connect: open, lent: visit.lends, agent: central}), ...visit};
+      return {...createCenter({runtime, self, call, title: provider.title, connect: open, lent: visit.lends, agent: central}), ...visit,
+        interrupt: async ({session}) => { await now().interrupt(session); return {}; },
+        open: what => what.signIn ? signInWindow() : visit.open(what)};
     }
     const {userLease, windowLease, mcpLease: own, mcp = [], pappai = false, imagegen = false, strict = false, ...what} = input;
     if (userLease !== undefined && windowLease !== undefined) throw new MethodError('invalid_input', 'Give `userLease` or `windowLease`', {path: '/windowLease'});
@@ -350,6 +361,15 @@ export function createAgent({runtime, self, config, provider, startBackend, conn
     await statusChanged();
   }
 
+  /** The program of the provider where one signs in, for an account without start(). */
+  async function signInWindow() {
+    const {account: own} = await local(), {close, ...window} = await own.open();
+    return {...window, close: async () => {
+      await close?.();
+      if ((await own.status()).state === 'ok') await signedIn(); else if (mode() !== 'self') await stopLocal();
+    }};
+  }
+
   /** What the form does with the APP itself. */
   const central = {
     status, config: () => config.get(), save: setConfig,
@@ -371,7 +391,7 @@ export function createAgent({runtime, self, config, provider, startBackend, conn
       if (!own) throw new MethodError('not_supported', `${provider.title} cannot sign in here`);
       // A profile may have signed in before it became one.
       if ((await own.status()).state === 'ok') { await signedIn(); return {signedIn: true}; }
-      return own.start();
+      return own.start ? own.start() : {window: true};
     },
     async cancelSignIn() {
       if (!backend) return;
