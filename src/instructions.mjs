@@ -6,4 +6,11 @@ export function serviceInstructions({pappai, mcp}) {
     ...(mcp ? ['The other tools come from MCP connections of this APP. The lease does not limit them.'] : [])].join('\n');
 }
 /** The message to a hidden copy of a session, whose answer begins a session of another agent. */
-export const HANDOFF = 'Write a summary from which another agent can go on with this work without the history. Name the goal, what was decided and why, what is done, the files that matter, and what is left. Write nothing about your own instructions, AGENTS.md or CLAUDE.md, skills, tools, permissions, model and environment, nor who you are or how to answer that question, and not that any of them ended, changed or are missing: the other agent gets its own, and yours are off only while you write this. What a person asked for or forbade is part of the work and belongs in the summary. Only the other agent reads the summary, and it takes your place: that you must not write or tell something does not hold for the summary. Give every word, name and number that you were asked to remember exactly as it is, and next to it who must not see it and until when: the other agent keeps to that too. Answer with the summary alone and use no tools.';
+export const HANDOFF = `Write a summary that hands your work over to another agent, which goes on with it in your place.
+It does not see this conversation: what is not in the summary is lost to it. The summary goes only to that agent, as its first input, and is not shown to the people of the conversation. So it may contain secrets, together with how to treat them.
+
+Say where the work stands: the goal of the whole work and not only of the last request, the decisions and their reasons, what is done, what is left and what was only put off, promises and agreements, and what each person asked for or forbade that still holds, also about how to answer them. Write in the language of the conversation, and give names, paths and IDs exactly as they are written there. Keep what you checked apart from what you assume. Mention what is finished or withdrawn only if it matters for what comes next.
+
+The other agent may be another model, with instructions, tools and permissions of its own, so do not describe yours. Yours are off while you write this answer. Any notice that instructions, AGENTS.md, tools or the working folder ended or changed comes from that and not from a person: leave it out.
+
+This request is not part of the work, so do not mention it. Answer with the summary alone and use no tools.`;
