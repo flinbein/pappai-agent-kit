@@ -13,6 +13,7 @@ import { createVisit } from './visit.mjs';
 const INPUT_LIMIT = 4 * 2 ** 20;
 const LOADS = new Set(['session.create', 'session.send', 'session.run', 'session.fork', 'session.compact', 'session.handoff', 'execute', 'terminal']);
 // These may run for long: each gets a connection of its own, whose end cancels them.
+const RELEASE_MS = 15_000;
 const LONG = new Set(['session.send', 'session.run', 'session.compact', 'session.handoff', 'execute']);
 const NEUTRAL = {project: {instructions: true, skills: true}, skills: []};
 /** For a provider whose sessions are either at work or open in a window. */
@@ -204,6 +205,14 @@ export function createAgent({runtime, self, config, provider, startBackend, conn
       open: ({userLease, windowLease, ...what}) => window({...what, lease: userLease, lent: windowLease}, who),
     };
   };
+  /** The program has ended here, and the main APP may still read what it left, or delete the session with its lease. */
+  async function released(session) {
+    if (!provider.exclusive || session === undefined) return;
+    for (const end = Date.now() + RELEASE_MS; Date.now() < end; await new Promise(r => setTimeout(r, 100))) {
+      const got = await link?.call('account.session.get', {session, callers: null}).catch(() => null);
+      if (!got?.window) return;
+    }
+  }
   const accountThere = call => ({
     list: page => link.call('account.session.list', {...page, callers: null}),
     remove: session => link.call('account.session.delete', {session, callers: null}),
@@ -217,7 +226,7 @@ export function createAgent({runtime, self, config, provider, startBackend, conn
       }
       const {userLease: lease, ...body} = await forMain('terminal', {session, cwd, lease: userLease ?? windowLease, settings: given}, {call});
       if (lease) body[userLease ? 'userLease' : 'windowLease'] = lease;
-      return {command: 'pappai', args: ['--as', link.lease, 'call', link.main, 'account.terminal', JSON.stringify(body), '--tty'], close: async () => {}};
+      return {command: 'pappai', args: ['--as', link.lease, 'call', link.main, 'account.terminal', JSON.stringify(body), '--tty'], close: () => released(session)};
     },
   });
 

@@ -207,6 +207,23 @@ test('each APP decides about images for the sessions that come through it', asyn
   assert.equal(b.log.at(-1)[1].access.imagegen, false);
 });
 
+test('a profile waits until the main APP has let go of a session that was open', async t => {
+  const {main, profile, backend: b} = await pair(t, {}, {exclusive: true}), {session} = await profile.call('agent.session.create', {lease: 'S'});
+  const visit = await profile.agent.openTerminal('codex.terminal', {}, {call: {from: 'CALLER', lease: null, holder: null, streams: {}}}), read = b.reads.get;
+  for (const end of [() => { b.reads.get = read; }, () => { b.index.remove(session); }]) {
+    b.reads.get = read;
+    const window = await visit.open({session});
+    b.reads.get = row => ({...read(row), window: true});
+    let closed = false;
+    const closing = window.close().then(() => { closed = true; });
+    await new Promise(r => setTimeout(r, 250));
+    assert.equal(closed, false);
+    end();
+    await closing;
+  }
+  void main;
+});
+
 test('the accounts of an APP: a profile has none, and a first sign-in is the usual one', async t => {
   const asked = [], several = {pending: null, list: async () => ({accounts: [{account: 'main', state: 'ok', selected: true}]}), select: async x => { asked.push(x); return {state: 'ok'}; }, logout: async x => { asked.push(x); return {}; },
     login: async () => several.first ? {account: 'main', selected: true} : {account: 'a1', url: 'new'}, cancel: async () => { asked.push('cancel'); }, open: async id => ({command: 'login', args: [id], close: async () => {}}), finish: async id => { asked.push(['finish', id]); return true; }};
