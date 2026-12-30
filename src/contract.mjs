@@ -87,6 +87,22 @@ Without a terminal` : 'For a profile'} the owner of the main APP creates the lea
 Whoever may call \`${terminal.name}\` may also change the settings, sign out, share the account and delete every session of this APP. Give other people a profile of their own instead.` : ''}`;
 
 /**
+ * The features of an APP with several accounts.
+ * @param {{name: string, title: string, handler?: string, login?: string}} options name: before `.accounts`; login: how a script signs in, for a provider that gives an address and a code
+ */
+export function accountFeatures({name, title, handler = 'main', login}) {
+  const account = describe(string, 'The ID or the e-mail address from the list.'), space = `${name}.accounts`;
+  const method = (description, properties = {}, required = [], extra = {}) => ({type: 'method', handler, description, ...extra, schema: {input: object(properties, required)}});
+  return {
+    [space]: {type: 'document', description: `The ${title} accounts of this APP.`, doc: `This APP can be signed in with several accounts and works with one of them. The sessions belong to the APP, so they go on with any account. The page Account of \`${name}.terminal\` does the same as these methods${login ? '' : ', and only there one signs in'}. Profiles use the account that is selected here.`},
+    [`${space}.list`]: method('List the accounts, and a switch that waits for running turns.', {}, [], {readOnly: true}),
+    ...(login ? {[`${space}.login`]: method(`${login} Adds an account beside the one in use. With \`account\`: sign in to that one again.`, {account})} : {}),
+    [`${space}.select`]: method('Work with another account. Running turns end first, and new ones wait for the switch; the answer is then `waiting`. Selecting the present account takes it back.', {account, interrupt: describe(boolean, 'Interrupt the running turns instead of waiting for them.')}, ['account']),
+    [`${space}.logout`]: method('Sign out of one account. The sessions stay, and no other account takes its place by itself.', {account}, ['account']),
+  };
+}
+
+/**
  * The features that every agent APP declares; the APP adds its sign-in.
  * @param {{title: string, handler?: string, imagegen?: boolean, terminal?: {name: string, handler: string}}} options title: the name of the agent for people; imagegen: it can draw;
  *   terminal: its own program on a terminal: the name of the method and the handler, a process for each call

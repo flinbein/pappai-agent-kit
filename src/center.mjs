@@ -25,7 +25,7 @@ const within = (promise, ms, message) => {
  * @param {() => Promise<null | {problem?: string}>} options.lent what the call lends, as of now
  * @param {object} options.agent
  *   status(), config(), save({config, baseVersion}), problem(): what the APP lacks for its account; accountOf(lease): its state;
- *   use(lease), signIn(), pending(), cancelSignIn(), signOut(), models(), needs(rule, run): names the rule when run() is refused
+ *   use(lease), signIn(), pending(), cancelSignIn(), signOut(), models(), logins(): the accounts of this APP or null, addLogin(), selectLogin(), dropLogin(), needs(rule, run): names the rule when run() is refused
  */
 export function createCenter({runtime, self, call, title, connect, lent, agent, waitMs = 5000}) {
   const window = call.lent ?? null;
@@ -47,9 +47,9 @@ export function createCenter({runtime, self, call, title, connect, lent, agent, 
 
   return {
     async state() {
-      const [{account, mcp, provider}, problem, pending, lends] = await Promise.all([agent.status(), agent.problem(), agent.pending(), lent()]);
+      const [{account, mcp, provider}, problem, pending, lends, logins] = await Promise.all([agent.status(), agent.problem(), agent.pending(), lent(), agent.logins()]);
       const {config, version} = agent.config();
-      return {account: {...account, ...(problem ? {problem} : {})}, mcp, provider, config, version, signIn: pending, lent: lends};
+      return {account: {...account, ...(problem ? {problem} : {})}, mcp, provider, config, version, signIn: pending, lent: lends, ...(logins ? {logins} : {})};
     },
     save: ({config, baseVersion}) => agent.save({config, baseVersion}),
 
@@ -58,6 +58,10 @@ export function createCenter({runtime, self, call, title, connect, lent, agent, 
     signIn: () => agent.signIn(),
     cancelSignIn: async () => { await agent.cancelSignIn(); return {}; },
     signOut: async () => { await agent.signOut(); return {}; },
+    /** The accounts of this APP: one more, another choice, one less. */
+    addLogin: input => agent.addLogin(input),
+    selectLogin: input => agent.selectLogin(input),
+    dropLogin: input => agent.dropLogin(input),
     /** The leases that other APPs gave this one and behind which an account answers. */
     async accounts() {
       const nodes = await seen();

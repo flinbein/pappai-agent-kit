@@ -73,23 +73,23 @@ function backend(name) {
     reads: {list: ({leases, ...x}) => { log.push(['list', x]); return {sessions: index.list(x).rows.map(r => leases ? {session: r.session, lease: r.lease, cwd: null} : r.session)}; }, get: row => ({session: row.session}), history: async (row, p) => ({row: row.session, p}), turn: async (row, turn) => ({row: row.session, turn})},
     sessions: {
       create: async x => { log.push(['create', x]); const session = `${name}${++n}`; index.add({session, owner: x.owner, lessor: x.lease ? x.lessor : null, lease: x.lease ?? null, settings: x.settings, state: {access: x.access}}); return {session, mcp: []}; },
-      send: async (row, x) => { log.push(['send', row.session, x]); return {turn: 'T', started: true}; },
+      send: async (row, {signal: _, ...x}) => { log.push(['send', row.session, x]); return {turn: 'T', started: true}; },
       run: async (row, x) => { log.push(['run', row.session, x]); return new Promise(r => x.signal.addEventListener('abort', () => { log.push(['left']); r({turn: 'T', status: 'working'}); })); },
       interrupt: async row => { log.push(['interrupt', row.session]); }, delete: async row => { index.remove(row.session); }, rename: async (row, t) => { log.push(['rename', t]); }, set: async () => {}, fork: async (row, x) => { log.push(['fork', x]); return {session: 'F'}; },
-      compact: async (row, x) => { log.push(['compact', row.session, x]); return {turn: 'C'}; }, handoff: async () => 'SUMMARY', execute: async x => { log.push(['execute', x]); return {output: `did ${x.input}`}; }, leaseClosed: async l => { log.push(['closed', l]); }, leaseSuspended: async l => { log.push(['suspended', l]); },
+      compact: async (row, {signal: _, ...x}) => { log.push(['compact', row.session, x]); return {turn: 'C'}; }, handoff: async () => 'SUMMARY', execute: async x => { log.push(['execute', x]); return {output: `did ${x.input}`}; }, leaseClosed: async l => { log.push(['closed', l]); }, leaseSuspended: async l => { log.push(['suspended', l]); },
     },
     async stop({finish = false} = {}) { this.stopped++; this.finished = finish; index.close(); }};
   return b;
 }
 
-async function app(t, w, id, config, {imagegen = false, exclusive = false} = {}) {
+async function app(t, w, id, config, {imagegen = false, exclusive = false, accounts} = {}) {
   const store = new ConfigStore(join(mkdtempSync(join(tmpdir(), 'agent-')), 'config.json'), {validate: c => validateConfig(c, {imagegen})});
   if (config) await store.set({config});
   const runtime = w.runtime(id), local = [];
-  const agent = createAgent({runtime, self: id, config: store, provider: {name: 'codex', title: 'Codex', version: '1', imagegen, exclusive}, connectLease: w.connectLease(id), delays: [5],
+  const agent = createAgent({runtime, self: id, config: store, provider: {name: 'codex', title: 'Codex', version: '1', imagegen, exclusive, accounts: !!accounts}, connectLease: w.connectLease(id), delays: [5],
     // The script of the real one takes the first folder that it can enter.
     findFolder: async (lease, folders) => [...folders, w.homes[lease]].find(f => f && (w.open[lease]?.includes(f) ?? true)) ?? null,
-    startBackend: async (publish, limits) => { const b = backend(id); b.publish = publish; b.limits = limits; local.push(b); return b; }, log: () => {}});
+    startBackend: async (publish, limits) => { const b = backend(id); b.publish = publish; b.limits = limits; if (accounts) b.accounts = accounts; local.push(b); return b; }, log: () => {}});
   t.after(() => agent.stop());
   w.apps[id] = agent;
   await agent.start();
@@ -207,6 +207,26 @@ test('each APP decides about images for the sessions that come through it', asyn
   assert.equal(b.log.at(-1)[1].access.imagegen, false);
 });
 
+test('the accounts of an APP: a profile has none, and a first sign-in is the usual one', async t => {
+  const asked = [], several = {pending: null, list: async () => ({accounts: [{account: 'main', state: 'ok', selected: true}]}), select: async x => { asked.push(x); return {state: 'ok'}; }, logout: async x => { asked.push(x); return {}; },
+    login: async () => several.first ? {account: 'main', selected: true} : {account: 'a1', url: 'new'}, cancel: async () => { asked.push('cancel'); }, open: async id => ({command: 'login', args: [id], close: async () => {}}), finish: async id => { asked.push(['finish', id]); return true; }};
+  const {main, profile} = await pair(t, {}, {accounts: several});
+  assert.equal((await main.call('codex.accounts.list')).accounts[0].account, 'main');
+  await main.call('codex.accounts.select', {account: 'a1', interrupt: true}); await main.call('codex.accounts.logout', {account: 'a1'});
+  assert.deepEqual(asked.splice(0), [{account: 'a1', interrupt: true}, {account: 'a1'}]);
+  assert.deepEqual(await main.call('codex.accounts.login'), {account: 'a1', url: 'new'});
+  several.first = true;
+  assert.deepEqual(await main.call('codex.accounts.login'), {account: 'main', url: 'https://example.org', userCode: 'AB'});
+  for (const m of ['list', 'select', 'logout']) await assert.rejects(profile.call(`codex.accounts.${m}`, {account: 'x'}), {code: 'account_not_local'});
+  assert.match((await profile.call('codex.accounts.login')).warnings[0], /its own account/);
+  const v = await main.agent.openTerminal('codex.terminal', {}, {call: {from: 'CALLER', lease: null, holder: null, streams: {}}});
+  assert.equal((await v.state()).logins.accounts.length, 1);
+  const x = await v.open({signIn: true, login: 'a1'});
+  await x.close();
+  await v.cancelSignIn();
+  assert.deepEqual([x.args, asked], [['a1'], [['finish', 'a1'], 'cancel']]);
+});
+
 test('methods of one provider learn how this APP reaches its account', async t => {
   const {w, main, profile} = await pair(t);
   assert.deepEqual([main.agent.mode, await profile.agent.account()], ['self', {lease: 'P1', main: 'MAIN'}]);
@@ -296,10 +316,10 @@ test('a missing permission is named where it is needed', async t => {
 });
 
 test('the account changes with the configuration', async t => {
-  const {w, main, profile} = await pair(t);
+  const {w, main, profile} = await pair(t, {}, {accounts: {}});
   assert.equal(profile.local.length, 0);
-  const status = await profile.agent.signIn(async () => { await tick(); return {url: 'U'}; });
-  assert.deepEqual([status.url, status.warnings.length, profile.local.length], ['U', 1, 1]);
+  const status = await profile.call('codex.accounts.login');
+  assert.deepEqual([status.userCode, status.warnings.length, profile.local.length], ['AB', 1, 1]);
   assert.deepEqual(profile.store.get().config.account, {lease: 'P1'});
   await profile.agent.signedIn();
   assert.equal(profile.store.get().config.account, 'self');
@@ -314,8 +334,8 @@ test('the account changes with the configuration', async t => {
 });
 
 test('a sign-in keeps the limits', async t => {
-  const a = await app(t, workspace(), 'A', {limits: {maxActiveTurns: 1}});
-  await a.agent.signIn(async () => ({}));
+  const a = await app(t, workspace(), 'A', {limits: {maxActiveTurns: 1}}, {accounts: {}});
+  await a.call('codex.accounts.login');
   await a.agent.signedIn();
   assert.deepEqual([a.store.get().config.account, a.store.get().config.limits.maxActiveTurns], ['self', 1]);
 });

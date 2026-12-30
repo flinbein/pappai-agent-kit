@@ -22,7 +22,8 @@
     "./files": "./src/files.mjs",
     "./terminal": "./src/terminal.mjs",
     "./access": "./src/access.mjs",
-    "./agent": "./src/agent.mjs"
+    "./agent": "./src/agent.mjs",
+    "./accounts": "./src/accounts.mjs"
   },
   "bin": {"pappai-mcp-bridge": "bin/pappai-mcp-bridge.mjs"},
   "files": ["bin/", "src/"],

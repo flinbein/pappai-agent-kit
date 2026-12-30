@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { agentFeatures } from '../src/contract.mjs';
+import { accountFeatures, agentFeatures } from '../src/contract.mjs';
 
 const features = agentFeatures({provider: 'codex', title: 'Codex'});
 const READS = ['agent.status', 'agent.config.get', 'agent.models', 'agent.session.list', 'agent.session.get', 'agent.session.history', 'agent.session.turn.get'];
@@ -8,6 +8,12 @@ const READS = ['agent.status', 'agent.config.get', 'agent.models', 'agent.sessio
 test('methods that read are marked, the others are not', () => {
   const marked = Object.keys(features).filter(n => n.startsWith('agent.') && features[n].readOnly);
   assert.deepEqual(marked.sort(), [...READS].sort());
+});
+
+test('several accounts are managed by methods, and signing in only where a script can do it', () => {
+  const names = of => Object.keys(accountFeatures({name: 'x', title: 'X', ...of}));
+  assert.deepEqual(names({}), ['x.accounts', 'x.accounts.list', 'x.accounts.select', 'x.accounts.logout']);
+  assert.ok(names({login: 'Open it.'}).includes('x.accounts.login'));
 });
 
 test('every session method has its twin for profiles', () => {

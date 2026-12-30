@@ -50,7 +50,8 @@ export function createCenterPages({form, api, run, clean, shell: getShell, onSta
   const shell = () => getShell();
   const nameOf = id => clean(nodes?.find(n => n.id === id)?.name ?? '');
   const show = (page, key) => { if (shell().page === page) shell().refresh(key); };
-  const keyOf = ({account}) => [account.mode, account.lease, account.state].join();
+  const keyOf = ({account, logins}) => [account.mode, account.lease, account.state, logins?.accounts.find(a => a.selected)?.account].join();
+  const usable = s => s.logins?.accounts.filter(a => a.state === 'ok').length ?? 0;
 
   /** Builds the page again, but does not take away what is open over it: a list, a question, or a save. */
   function redraw(key) {
@@ -70,10 +71,10 @@ export function createCenterPages({form, api, run, clean, shell: getShell, onSta
     if (!draft) draft = new Draft(next.config);
     else if (before.version !== next.version && draft.rebase(next.config)) shell().note('Somebody else has changed the same settings. Yours are kept: check them and save.', 'warn');
     if (account) { models = null; shares = null; }
-    if (before?.signIn && !before.signIn.error && !next.signIn && next.account.mode === 'self' && next.account.state === 'ok') shell().note('Signed in.');
+    if (before?.signIn && !before.signIn.error && !next.signIn && next.account.mode === 'self' && next.account.state === 'ok' && (!before.logins || usable(next) > usable(before))) shell().note('Signed in.');
     clearTimeout(polling);
     // The end of a sign-in comes from the browser, and another APP may come back.
-    if (waits()) polling = setTimeout(read, pollMs); else if (!works()) polling = setTimeout(read, pollMs * 5);
+    if (waits() || state.logins?.switching) polling = setTimeout(read, pollMs); else if (!works()) polling = setTimeout(read, pollMs * 5);
     onState({account, first: !before});
     if (changed) redraw();
   }
@@ -128,10 +129,49 @@ export function createCenterPages({form, api, run, clean, shell: getShell, onSta
     } else {
       const row = ui.row(page, {marginBottom: 1});
       if (!signedIn()) ui.button(row, {key: 'signIn', label: a.mode === 'lease' ? 'Sign in here instead' : 'Sign in', kind: a.mode === 'lease' ? 'normal' : 'primary', onPress: signInHere});
-      else ui.button(row, {key: 'signOut', label: 'Sign out', kind: 'danger', onPress: signOut});
+      else if (!state.logins) ui.button(row, {key: 'signOut', label: 'Sign out', kind: 'danger', onPress: signOut});
     }
+    if (own() && state.logins && (signedIn() || state.logins.accounts.length)) loginsPage(ui, page);
     if (signedIn()) sharePage(ui, page);
     if (!waits()) usePage(ui, page);
+  }
+  const called = a => clean([a.label, a.plan].filter(Boolean).join(' · ') || a.account);
+  /** The accounts of this APP, of which one is in use. */
+  function loginsPage(ui, page) {
+    const {accounts: mine, switching} = state.logins, s = ui.section(page, 'Accounts of this APP', 'The sessions stay with this APP and go on with the account that is in use. Its profiles use the same one.');
+    if (switching) {
+      const next = mine.find(a => a.account === switching.account), n = switching.turns;
+      ui.callout(s, 'info', `Switching to ${next ? called(next) : 'another account'}: ${n ? `${n} running turn${n === 1 ? ' has' : 's have'} to end first` : 'this takes a moment'}. New turns wait for it.`);
+      const row = ui.row(s, {marginBottom: 1});
+      if (n) ui.button(row, {key: 'switch:now', label: 'Switch now', kind: 'danger', onPress: async () => {
+        if (await shell().ask(`Interrupt ${n === 1 ? 'the running turn' : `the ${n} running turns`} and switch now?`, [{label: 'Cancel', value: false}, {label: 'Interrupt', value: true, kind: 'danger'}]) === true) await switchTo(switching.account, true);
+      }});
+      const present = mine.find(a => a.selected);
+      if (present) ui.button(row, {key: 'switch:cancel', label: 'Stay', onPress: () => switchTo(present.account)});
+    }
+    for (const a of mine) {
+      ui.text(s, `${a.selected ? '●' : '○'} ${called(a)}${a.selected ? ' — in use' : ''}${a.state === 'expired' ? ' — the sign-in has expired' : ''}`, {wrapMode: 'word', ...(a.selected ? {fg: theme.accent} : {})});
+      const row = ui.row(s, {marginBottom: 1});
+      if (!a.selected && a.state === 'ok' && switching?.account !== a.account) ui.button(row, {key: `select:${a.account}`, label: 'Use', onPress: () => switchTo(a.account)});
+      if (!a.selected && a.state === 'expired' && !waits()) ui.button(row, {key: `again:${a.account}`, label: 'Sign in again', onPress: () => addLogin({account: a.account})});
+      ui.button(row, {key: `logout:${a.account}`, label: 'Sign out', kind: 'danger', onPress: () => a.selected ? signOut(a.account) : dropLogin(a)});
+    }
+    if (signedIn() && !waits()) ui.button(s, {key: 'login:add', label: 'Add an account', onPress: () => addLogin({})});
+  }
+  async function switchTo(account, interrupt) {
+    const done = await act('Switching…', () => api.selectLogin({account, ...(interrupt ? {interrupt} : {})}));
+    if (done?.state === 'ok') shell().note('This account is in use now.');
+  }
+  async function addLogin(input) {
+    const begun = await act('Opening the sign-in…', () => api.addLogin(input));
+    if (begun?.window) {
+      const before = state.logins?.accounts.length ?? 0;
+      if (await outside({signIn: true, login: begun.account})) shell().note(input.account || (state.logins?.accounts.length ?? 0) > before ? 'Signed in.' : 'Not signed in.');
+    } else if (begun && shell().page === 'account') shell().refresh('signIn:cancel');
+  }
+  async function dropLogin(a) {
+    if (await shell().ask(`Sign out of ${called(a)}? The sessions stay.`, [{label: 'Cancel', value: false}, {label: 'Sign out', value: true, kind: 'danger'}]) !== true) return;
+    if (await act('Signing out…', () => api.dropLogin({account: a.account}))) shell().note('Signed out.');
   }
   async function signInHere() {
     if (state.account.mode === 'lease' && await shell().ask('Sign in with an account of this APP? After that its sessions with the account of the other APP are no longer seen here.', [{label: 'Cancel', value: false}, {label: 'Go on', value: true}]) !== true) return;
@@ -141,17 +181,17 @@ export function createCenterPages({form, api, run, clean, shell: getShell, onSta
     else if (result && shell().page === 'account') shell().refresh('signIn:cancel');
   }
   /** The program of the provider asks for the sign-in itself, on this terminal. */
+  const outside = what => act('Opening the sign-in…', async () => {
+    const window = await api.open(what);
+    try { await run(window); } finally { await window.close(); }
+  });
   async function signInOutside() {
-    const done = await act('Opening the sign-in…', async () => {
-      const window = await api.open({signIn: true});
-      try { await run(window); } finally { await window.close(); }
-    });
-    if (done) shell().note(signedIn() ? 'Signed in.' : 'Not signed in.', signedIn() ? 'info' : 'warn');
+    if (await outside({signIn: true})) shell().note(signedIn() ? 'Signed in.' : 'Not signed in.', signedIn() ? 'info' : 'warn');
   }
-  async function signOut() {
+  async function signOut(account) {
     const others = shares?.length ? ` The ${shares.length === 1 ? 'APP' : `${shares.length} APPs`} that this account is shared with cannot work either.` : '';
-    if (await shell().ask(`Sign out? No session can go on until somebody signs in again. The sessions stay.${others}`, [{label: 'Cancel', value: false}, {label: 'Sign out', value: true, kind: 'danger'}]) !== true) return;
-    if (await act('Signing out…', () => api.signOut())) shell().note('Signed out.');
+    if (await shell().ask(`Sign out? No session can go on until ${account && state.logins.accounts.length > 1 ? 'another account is chosen' : 'somebody signs in again'}. The sessions stay.${others}`, [{label: 'Cancel', value: false}, {label: 'Sign out', value: true, kind: 'danger'}]) !== true) return;
+    if (await act('Signing out…', () => account ? api.dropLogin({account}) : api.signOut())) shell().note('Signed out.');
   }
 
   function sharePage(ui, page) {

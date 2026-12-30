@@ -6,6 +6,7 @@ Building blocks for [pappai](https://github.com/flinbein/pappai) APPs that run o
 - [`lease`](#leases-named-by-id): checks a lease that a caller names by its ID.
 - [`files`](#files-of-a-lease): reads and writes files with the rights of a lease.
 - [`terminal`](#terminals): methods that run a program on the caller's terminal.
+- [`accounts`](#several-accounts): several sign-ins of one APP, and a switch that waits for running turns.
 - [`bridge`](#mcp-bridge): an MCP server for an agent over a streaming method, which reconnects.
 - [`mcp`](#mcp-servers-of-a-session): all MCP servers of a session, with names, a check and the tools of pappai.
 - `instructions`: what every session is told about pappai, and the request for a summary that another agent can start from.
@@ -89,6 +90,25 @@ With `provider.exclusive` a session is either at work through the methods or ope
 For the page Account the backend gives `account: {signIn, status(), start(), cancel(), logout()}`. `start()` returns `{url, userCode, expiresAt}`; `signIn` is the same while the sign-in waits, `{error}` after one that failed and `null` otherwise. `models()` gives `[{id, name, description?, efforts, defaultEffort?, isDefault?}]` for `agent.models` and the page Settings; without it the names are typed.
 
 An account whose provider signs in with a program of its own has `open()` in place of `start()` and `cancel()`. It gives `{command, args, close?()}`, and the form runs it on the terminal of the person.
+
+### Several accounts
+
+`Accounts` keeps the sign-ins of one APP, of which one is in use, and `Gate` holds new turns during a switch:
+
+```js
+const gate = new Gate({turns: () => sessions.turns});
+const accounts = new Accounts({file, root, gate, status, signIn, logout, use, interrupt});
+
+// What begins a turn. The wait is outside of the attempt, so it holds no queue.
+send = (session, message, signal) => gate.pass(() => queue(session, () => gate.enter(() => begin(session, message))), {key: session, signal});
+```
+
+- `gate.enter` answers `WAIT` while a switch waits, and `gate.pass` then tries again after it. Call `gate.changed()` when a turn has ended, and `gate.drop(session)` when a session is interrupted or deleted. Whoever waits four minutes gets `agent.busy`.
+- A message to a running turn, and what a turn does itself, must not go through the gate: the switch waits for that turn.
+- `move(from, to)` puts a sign-in in place while the provider does not run, `use(from, to)` while it does. An APP that ended in a switch finishes it with `move` at its next start.
+- `file` holds the choice and the last known names. Folders in `root` that it does not name are deleted.
+
+Give the object to `createAgent` as `accounts` of the backend, with `account` as the one in use, set `accounts: true` in `provider`, and add `accountFeatures({name, title, login?})` to the manifest. The page Account then lists the accounts, and the methods `NAME.accounts.*` do the same.
 
 The methods `account.*` have the same names in every agent APP, so `account.status` also tells `provider`. A profile that got a lease to the account of another provider refuses it: its state is `wrong_provider`, and the form does not offer it.
 

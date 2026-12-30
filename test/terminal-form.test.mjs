@@ -22,7 +22,7 @@ async function world(t, {lent = {}, sessions = [], leases = [], folder = async (
     folder: async x => { w.log.push(['folder', x]); return folder(x); },
     remove: async x => { w.log.push(['remove', x]); w.sessions = w.sessions.filter(r => r.session !== x.session); },
     state: async () => { if (w.stateFails) throw new Error('away'); return structuredClone(w.state); },
-    ...Object.fromEntries(['save', 'interrupt', 'signIn', 'cancelSignIn', 'signOut', 'accounts', 'use', 'share', 'unshare', 'shares', 'models', 'nodes', 'folders', 'tools'].map(op => [op, async x => { w.log.push([op, x]); return answers[op]?.(x, w) ?? (['accounts', 'shares', 'models', 'nodes', 'folders', 'tools'].includes(op) ? [] : {}); }])),
+    ...Object.fromEntries(['save', 'interrupt', 'signIn', 'cancelSignIn', 'signOut', 'addLogin', 'selectLogin', 'dropLogin', 'accounts', 'use', 'share', 'unshare', 'shares', 'models', 'nodes', 'folders', 'tools'].map(op => [op, async x => { w.log.push([op, x]); return answers[op]?.(x, w) ?? (['accounts', 'shares', 'models', 'nodes', 'folders', 'tools'].includes(op) ? [] : {}); }])),
     open: async x => { w.log.push(['open', x]); return {command: 'prog', args: [], warnings: [], close: async () => { w.log.push(['close']); }, ...await open(x, w)}; },
   };
   w.shell = openForm(s.renderer, {form: {title: 'Codex', self: 'ME', lent}, api, searchMs: 10, waitMs: 10, pollMs: 10, run: async x => { w.log.push(['run']); await run(x, w); }, onExit: () => { w.exits++; }});
@@ -420,6 +420,54 @@ test('a session with a running turn opens after it, or after an interruption', a
     assert.equal(w.of('run').length, 1);
     assert.ok(!(await w.see('Title A')).includes('Waiting'));
   }
+});
+
+const LOGINS = {accounts: [{account: 'main', label: 'me@example.org', plan: 'plus', state: 'ok', selected: true}, {account: 'a1', label: 'work@example.org', plan: 'pro', state: 'ok'}, {account: 'a2', label: 'old@example.org', state: 'expired'}]};
+test('another account of the APP is chosen, and a switch that waits is shown', async t => {
+  const w = await world(t, {state: {logins: structuredClone(LOGINS)}, size: {width: 90, height: 60}, answers: {
+    selectLogin: ({account, interrupt}, w) => {
+      if (account === 'main') { delete w.state.logins.switching; return {state: 'ok'}; }
+      if (!interrupt) { w.state.logins.switching = {account, turns: 2}; return {state: 'waiting', turns: 2}; }
+      delete w.state.logins.switching;
+      for (const a of w.state.logins.accounts) if (a.account === account) a.selected = true; else delete a.selected;
+      return {state: 'ok'};
+    }}});
+  await go(w, 'account');
+  await w.see('me@example.org · plus — in use'); await w.see('old@example.org — the sign-in has expired');
+  assert.deepEqual([w.has('select:main'), w.has('select:a1'), w.has('select:a2'), w.has('again:a2'), w.has('signOut')], [false, true, false, true, false]);
+  await w.press('select:a1');
+  await w.see('Switching to work@example.org · pro: 2 running turns have to end first');
+  assert.ok(!w.has('select:a1'));
+  await w.press('switch:cancel');
+  await w.until(() => w.has('select:a1'));
+  await w.press('select:a1'); await w.until(() => w.has('switch:now'));
+  await w.press('switch:now'); await w.see('Interrupt the 2 running turns');
+  await w.key('tab'); await w.key('enter');
+  await w.see('work@example.org · pro — in use');
+  assert.deepEqual(w.of('selectLogin').at(-1), {account: 'a1', interrupt: true});
+});
+
+test('an account is added beside the one in use, and signed out alone', async t => {
+  const w = await world(t, {state: {logins: structuredClone(LOGINS)}, size: {width: 90, height: 60}, answers: {
+    addLogin: (_, w) => { w.state.signIn = {url: 'https://example.org/device', userCode: 'CD-34'}; return {account: 'a3', ...w.state.signIn}; },
+    cancelSignIn: (_, w) => { w.state.signIn = null; return {}; }, dropLogin: ({account}, w) => { w.state.logins.accounts = w.state.logins.accounts.filter(a => a.account !== account); return {}; }}});
+  await go(w, 'account');
+  await w.press('login:add'); await w.see('CD-34');
+  await w.press('signIn:cancel'); await w.until(() => w.has('login:add'));
+  assert.ok(!(await w.frame()).includes('Signed in.'));
+  await w.press('logout:a1'); await w.see('Sign out of work@example.org · pro?');
+  await w.key('tab'); await w.key('enter');
+  await w.until(() => !w.has('logout:a1'));
+  assert.deepEqual(w.of('dropLogin'), [{account: 'a1'}]);
+});
+
+test('a new account signs in with the program of the provider', async t => {
+  const w = await world(t, {state: {logins: {accounts: [LOGINS.accounts[0]]}}, answers: {addLogin: () => ({account: 'a1', window: true})}, run: (_, w) => { w.state.logins.accounts.push(LOGINS.accounts[1]); }});
+  await go(w, 'account');
+  await w.press('login:add');
+  await w.see('work@example.org');
+  assert.deepEqual(w.of('open'), [{signIn: true, login: 'a1'}]);
+  await w.see('Signed in.');
 });
 
 test('a program of its own signs in where the provider has one', async t => {

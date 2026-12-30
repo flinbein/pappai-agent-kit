@@ -13,7 +13,7 @@ import { createVisit } from './visit.mjs';
 const INPUT_LIMIT = 4 * 2 ** 20;
 const LOADS = new Set(['session.create', 'session.send', 'session.run', 'session.fork', 'session.compact', 'session.handoff', 'execute', 'terminal']);
 // These may run for long: each gets a connection of its own, whose end cancels them.
-const LONG = new Set(['session.run', 'session.handoff', 'execute']);
+const LONG = new Set(['session.send', 'session.run', 'session.compact', 'session.handoff', 'execute']);
 const NEUTRAL = {project: {instructions: true, skills: true}, skills: []};
 /** For a provider whose sessions are either at work or open in a window. */
 export const inUse = () => new MethodError('agent.session_in_use', 'This session is open in a terminal. Try again when it is closed there');
@@ -54,6 +54,7 @@ async function answerText(output, {call, stdout}) {
  * @param {(lease: string, folders: string[]) => Promise<string | null>} [options.findFolder] of visit.mjs, for tests
  * @param {(publish: (of: {owner: string | null, lessor: string | null}, name: string, data: object) => void, limits: () => {maxSessionSize: number, maxActiveTurns: number, unboundDays: number}) => Promise<object>} options.startBackend
  *   gives {status(), index, reads: {list, get, history, turn}, sessions, openTerminal?({row, access, lent?, cwd?}), account?: {signIn, status(), start(), cancel(), logout()}, models?(), stop({finish})};
+ *   accounts?: Accounts of accounts.mjs, for an APP with several; `account` is the one in use;
  *   account.signIn: null, or {url, userCode, expiresAt} while a sign-in waits, or {error} after one that failed; finish: the turns end now, because this APP goes on without the account
  */
 export function createAgent({runtime, self, config, provider, startBackend, connectLease: open = connectLease, findFolder, delays = [250, 1000, 5000, 15000], log = m => console.error(m)}) {
@@ -235,7 +236,7 @@ export function createAgent({runtime, self, config, provider, startBackend, conn
         account: {list: async x => now().list(x), remove: async x => now().remove(x), open: async x => now().open(x)}, ...(findFolder ? {find: findFolder} : {})});
       return {...createCenter({runtime, self, call, title: provider.title, connect: open, lent: visit.lends, agent: central}), ...visit,
         interrupt: async ({session}) => { await now().interrupt(session); return {}; },
-        open: what => what.signIn ? signInWindow() : visit.open(what)};
+        open: what => what.signIn ? signInWindow(what.login) : visit.open(what)};
     }
     const {userLease, windowLease, mcpLease: own, mcp = [], pappai = false, imagegen = false, strict = false, ...what} = input;
     if (userLease !== undefined && windowLease !== undefined) throw new MethodError('invalid_input', 'Give `userLease` or `windowLease`', {path: '/windowLease'});
@@ -259,10 +260,10 @@ export function createAgent({runtime, self, config, provider, startBackend, conn
       case 'session.get': return reads.get(row);
       case 'session.history': return reads.history(row, rest);
       case 'session.turn.get': return reads.turn(row, rest.turn);
-      case 'session.send': return sessions.send(row, {input, ...rest, access: own});
+      case 'session.send': return sessions.send(row, {input, ...rest, access: own, signal});
       case 'session.run': return sessions.run(row, {input, ...rest, access: own, signal});
       case 'session.fork': return sessions.fork(row, {...rest, access: own});
-      case 'session.compact': return sessions.compact(row, {access: own});
+      case 'session.compact': return sessions.compact(row, {access: own, signal});
       case 'session.handoff': return {output: await sessions.handoff(row, {signal})};
       case 'session.interrupt': await sessions.interrupt(row); return {};
       case 'session.rename': await sessions.rename(row, rest.title); return {};
@@ -362,12 +363,30 @@ export function createAgent({runtime, self, config, provider, startBackend, conn
   }
 
   /** The program of the provider where one signs in, for an account without start(). */
-  async function signInWindow() {
-    const {account: own} = await local(), {close, ...window} = await own.open();
+  async function signInWindow(login) {
+    const {account: own, accounts} = await local();
+    if (login !== undefined) {
+      const {close, ...window} = await accounts.open(login);
+      return {...window, close: async () => { await close?.(); await accounts.finish(login); }};
+    }
+    const {close, ...window} = await own.open();
     return {...window, close: async () => {
       await close?.();
       if ((await own.status()).state === 'ok') await signedIn(); else if (mode() !== 'self') await stopLocal();
     }};
+  }
+
+  /** The accounts of this APP. A profile, and an APP without an account, have none. */
+  async function several() {
+    if (mode() !== 'self') throw new MethodError('account_not_local', 'This APP has no account of its own');
+    return (await local()).accounts;
+  }
+  /** Signs in beside the account in use, or in its place when nobody is signed in there. */
+  async function addLogin(input) {
+    const result = await (await several()).login(input);
+    if (!result.selected) return result;
+    const {account: own} = await local();
+    return {account: result.account, ...(own.start ? await own.start() : {window: true})};
   }
 
   /** What the form does with the APP itself. */
@@ -385,7 +404,11 @@ export function createAgent({runtime, self, config, provider, startBackend, conn
       void statusChanged();
       return {version};
     },
-    pending: async () => backend ? (await backend.catch(() => null))?.account?.signIn ?? null : null,
+    pending: async () => { const now = backend && await backend.catch(() => null); return now?.account?.signIn ?? now?.accounts?.pending ?? null; },
+    logins: async () => mode() === 'self' ? await (await local()).accounts?.list() ?? null : null,
+    addLogin,
+    selectLogin: async input => (await several()).select(input),
+    dropLogin: async input => (await several()).logout(input),
     async signIn() {
       const {account: own} = await local();
       if (!own) throw new MethodError('not_supported', `${provider.title} cannot sign in here`);
@@ -395,7 +418,9 @@ export function createAgent({runtime, self, config, provider, startBackend, conn
     },
     async cancelSignIn() {
       if (!backend) return;
-      await (await backend).account?.cancel();
+      const now = await backend;
+      await now.account?.cancel();
+      await now.accounts?.cancel();
       // It was started for the sign-in only.
       if (mode() !== 'self') await stopLocal();
     },
@@ -406,6 +431,9 @@ export function createAgent({runtime, self, config, provider, startBackend, conn
     models: async () => (mode() === 'lease' ? link ? await link.call('account.models', {}) : {models: []} : mode() ? await models() : {models: []}).models,
   };
 
+  /** Of a sign-in that takes the place of the account of another APP once it has succeeded. */
+  const result = begun => mode() === 'lease' ? {...begun, warnings: ['After the sign-in this APP uses its own account. The sessions made so far stay with the main APP and are no longer seen here.']} : begun;
+
   const names = ['session.create', 'session.list', 'session.get', 'session.history', 'session.send', 'session.run', 'session.interrupt', 'session.turn.get', 'session.rename', 'session.settings.set', 'session.fork', 'session.compact', 'session.handoff', 'session.delete', 'execute'];
   const methods = {
     'agent.status': status,
@@ -414,6 +442,12 @@ export function createAgent({runtime, self, config, provider, startBackend, conn
     'agent.models': async () => { if (!mode()) throw unconfigured(); return {models: await central.models()}; },
     'account.status': async (_, ctx) => { asProfile(ctx); return {provider: provider.name, ...await (await local()).status()}; },
     'account.models': async (_, ctx) => { asProfile(ctx); return models(); },
+    ...(provider.accounts ? {
+      [`${provider.name}.accounts.list`]: async () => (await several()).list(),
+      [`${provider.name}.accounts.login`]: async input => mode() === 'self' ? addLogin(input) : result(await (await local()).account.start()),
+      [`${provider.name}.accounts.select`]: async input => (await several()).select(input),
+      [`${provider.name}.accounts.logout`]: async input => (await several()).logout(input),
+    } : {}),
     ...Object.fromEntries(names.flatMap(n => [[`agent.${n}`, user(n)], [`account.${n}`, account(n)]])),
   };
 
@@ -435,11 +469,6 @@ export function createAgent({runtime, self, config, provider, startBackend, conn
     checkAccount: checkProfile,
     /** The backend, for the sign-in of the provider. */
     local,
-    /** Begins a sign-in. It takes the place of the account of another APP once it has succeeded. */
-    async signIn(start) {
-      const result = await start(await local());
-      return mode() === 'lease' ? {...result, warnings: ['After the sign-in this APP uses its own account. The sessions made so far stay with the main APP and are no longer seen here.']} : result;
-    },
     signedIn,
     onEvent({name, data}) {
       const lease = data?.lease;
