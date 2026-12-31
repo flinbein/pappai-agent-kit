@@ -111,7 +111,11 @@ send = (session, message, signal) => gate.pass(() => queue(session, () => gate.e
 - `move(from, to)` puts a sign-in in place while the provider does not run, `use(from, to)` while it does. An APP that ended in a switch finishes it with `move` at its next start.
 - `file` holds the choice and the last known names. Folders in `root` that it does not name are deleted.
 
-Give the object to `createAgent` as `accounts` of the backend, with `account` as the one in use, set `accounts: true` in `provider`, and add `accountFeatures({name, title, login?})` to the manifest. The page Account then lists the accounts, and the methods `NAME.accounts.*` do the same.
+Give the object to `createAgent` as `accounts` of the backend, with `account` as the one in use, set `accounts: true` in `provider`, and add `accountFeatures({name, title, login?, key?})` to the manifest. The page Account then lists the accounts, and the methods `NAME.accounts.*` do the same.
+
+Accounts with a key need `addKey(id, key, {model, effort})`, which checks and stores it, and `keys: true` in `provider`. The file of `Accounts` holds only the last four characters of a key. `use(id, id)` puts a new key of the account in use in place. `accounts.defaults` is the model of that account; `check(id, settings)` may refuse one.
+
+For an APP that can work with another provider, validate with `validateConfig(value, {provider: true})` and pass `provider: true` to `agentFeatures`. `startBackend` gets it as `{provider}`; `backend.reconfigure(provider)` takes other models or another name, and a new address starts the backend again. `createAgent({keyModels})` tells the form what an account with a key could choose from.
 
 The methods `account.*` have the same names in every agent APP, so `account.status` also tells `provider`. A profile that got a lease to the account of another provider refuses it: its state is `wrong_provider`, and the form does not offer it.
 
