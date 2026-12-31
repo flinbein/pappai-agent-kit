@@ -882,6 +882,12 @@ test('the form tells what goes over and imports it with what the window lends', 
   }
 });
 
+test('an answer without all its fields does not reach the form as it is', async t => {
+  const {a, session, visit: v} = await sources(t);
+  a.local[0].transfer.describe = async () => ({formats: [{format: 'history'}]});
+  assert.deepEqual((await v.sourceSession({node: 'A', session})).levels, [{format: 'history', level: 'history', bytes: 0, messages: 0, actions: 0, loses: []}]);
+});
+
 test('a session that goes to another provider is told so, and only what is taken is offered', async t => {
   const claude = b => { travels(b); b.transfer.formats = () => ({gives: ['claude/anthropic', 'history'], takes: ['claude/anthropic', 'history']}); };
   const {session, visit: v} = await sources(t, {here: claude}), told = await v.sourceSession({node: 'A', session});

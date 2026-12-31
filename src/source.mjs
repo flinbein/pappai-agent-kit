@@ -7,6 +7,8 @@ import { callStreams as startCall, HISTORY } from './transfer.mjs';
 const KNOWN = {openai: 'OpenAI', anthropic: 'Anthropic'};
 /** Whom a format belongs to: `codex/openai`, `codex/api.example.com/v1`. */
 const providerOf = formats => { const own = formats.find(f => f !== HISTORY)?.split('/').slice(1).join('/'); return own ? KNOWN[own] ?? own : null; };
+/** Another APP may answer anything. */
+const number = v => Number.isFinite(v) ? v : 0;
 const levelOf = format => format === HISTORY ? 'history' : 'full';
 
 /**
@@ -68,9 +70,9 @@ export function createSources({self, lent, connect, nodes, status, place, take, 
     /** What would go over. away: to another provider than the one that has seen it. */
     sourceSession: ({node, session}) => asCaller(async call => {
       const [{gives}, {result}, {transfer, account}] = await Promise.all([learn(call, node), read(call, node, 'export', {session}), status()]);
-      const {formats, ...told} = result, takes = transfer?.takes ?? [];
-      return {...told, away: !gives?.some(f => f !== HISTORY && takes.includes(f)), to: account.service ?? providerOf(takes),
-        levels: formats.filter(f => takes.includes(f.format)).map(f => ({...f, level: levelOf(f.format)}))};
+      const {formats, tokens, window} = result, takes = transfer?.takes ?? [];
+      return {...(tokens ? {tokens: number(tokens)} : {}), ...(window ? {window: number(window)} : {}), away: !gives?.some(f => f !== HISTORY && takes.includes(f)), to: account.service ?? providerOf(takes),
+        levels: formats.filter(f => takes.includes(f.format)).map(({format, bytes, messages, actions, loses}) => ({format, level: levelOf(format), bytes: number(bytes), messages: number(messages), actions: number(actions), loses: Array.isArray(loses) ? loses.map(String) : []}))};
     }),
 
     async importSession({node, session, format, cwd, instructions}, {signal} = {}) {

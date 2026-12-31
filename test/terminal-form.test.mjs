@@ -712,3 +712,32 @@ test('what comes late of another APP or session changes nothing', async t => {
   await sleep(50);
   assert.ok((await w.see('28 actions')).includes('28 actions') && !(await w.frame()).includes('30 actions'));
 });
+
+test('a choice during an import does not change what is imported', async t => {
+  const gate = Promise.withResolvers();
+  const w = await importing(t, {importSession: async (x, w) => { if (x.format !== 'history') { await gate.promise; throw new MethodError('agent.session_too_large', 'The session is too large'); } return other.importSession(x, w); }});
+  await w.until(() => w.has('from:import'));
+  await w.press('from:import');
+  await w.until(() => w.of('importSession').length);
+  await w.press('from:Y'); await w.see('Everything goes over');
+  gate.resolve();
+  await w.see('Only the history can still go over');
+  await w.key('right'); await w.key('enter');
+  await w.see('Imported');
+  assert.deepEqual(w.of('importSession').map(x => x.session), ['X', 'X']);
+});
+
+test('another account of this APP takes back what was said about a session', async t => {
+  let to = {away: false, to: 'OpenAI', levels: [FULL]};
+  const w = await importing(t, {sourceSession: () => to});
+  await w.see('Everything goes over');
+  to = {away: true, to: 'api.deepseek.com', levels: [ONLY]};
+  w.state = {...w.state, account: {mode: 'self', state: 'login_required'}};
+  w.shell.go('account'); await w.press('signOut'); 
+  await w.until(() => w.shell.ui.overlay); await w.key('right'); await w.key('enter');
+  await w.see('Not signed in');
+  w.state = {...w.state, account: {mode: 'self', state: 'ok'}};
+  await w.see('Signed in');
+  await w.press('nav:import'); await w.see('Title X');
+  assert.ok(!w.has('from:import'));
+});

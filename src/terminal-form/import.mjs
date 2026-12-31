@@ -7,7 +7,7 @@ const LEVELS = {
   history: {name: 'Only the history', text: 'The history goes over: the messages and the actions with their results.'},
 };
 /** With these a lower level would be refused too. */
-const HOPELESS = /busy|in_use|not_found|lease|permission|unavailable|unconfigured|login|timeout|closed/;
+const HOPELESS = /busy|in_use|not_found|lease|permission|unavailable|unconfigured|login|timeout|closed|stopped/;
 const count = (n, what) => `${n.toLocaleString('en-US')} ${what}${n === 1 ? '' : 's'}`;
 const sizeOf = bytes => bytes < 1000 ? `${bytes} B` : bytes < 1e6 ? `${Math.round(bytes / 1000)} KB` : `${(bytes / 1e6).toFixed(1)} MB`;
 
@@ -60,16 +60,20 @@ export function createImportPage({form, api, text: {clean, titleOf, ago}, shell,
     show(mine.what ? `from:${session}` : 'from:retry');
   }
 
+  function forget() { selected = null; told = null; }
+
   async function bring() {
     if (working) return;
     working = true;
-    const mine = told, {levels} = mine.what;
+    // The person may look at another session meanwhile.
+    const mine = told, {levels} = mine.what, what = {node, session: selected, ...(instructions.trim() ? {instructions} : {})}, first = level;
     try {
       const cwd = await folder.value();
-      for (let at = levels.findIndex(l => l.level === level); ;) {
+      for (let at = levels.findIndex(l => l.level === first); ;) {
         try {
-          const {session, warnings = []} = await shell().busy('Importing…', api.importSession({node, session: selected, format: levels[at].format, cwd, ...(instructions.trim() ? {instructions} : {})}));
-          selected = null; told = null; instructions = '';
+          const {session, warnings = []} = await shell().busy('Importing…', api.importSession({...what, format: levels[at].format, cwd}));
+          if (told === mine) forget();
+          instructions = '';
           folder.reset();
           await onImported(session, warnings);
           return;
@@ -133,5 +137,7 @@ export function createImportPage({form, api, text: {clean, titleOf, ago}, shell,
     ui.button(page, {key: 'from:import', label: 'Import', kind: 'primary', marginBottom: 1, onPress: () => void bring()});
   }
 
-  return {page: {id: 'import', title: 'Import', hint: 'Go on with a session of another APP', saves: false, render}, stop: () => clearTimeout(searching)};
+  return {page: {id: 'import', title: 'Import', hint: 'Go on with a session of another APP', saves: false, render}, 
+    /** This APP has another account: what was said about a session may be wrong. */
+    forget, stop: () => clearTimeout(searching)};
 }

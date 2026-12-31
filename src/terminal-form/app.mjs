@@ -219,7 +219,7 @@ export function openForm(renderer, {form, api, run, onExit, searchMs = 250, wait
     }
     if (first && !center.works() && shell.page === 'sessions') shell.go('account');
     // Another account has other sessions and may need more of a lease.
-    if (account && !first) { list.sessions = null; void load(); if (!lent) void loadLeases(); }
+    if (account && !first) { importing.forget(); list.sessions = null; void load(); if (!lent) void loadLeases(); }
   }});
 
   const importing = createImportPage({form, api, text: {clean, titleOf, ago}, shell: () => shell, searchMs, redraw: key => center.redraw(key), model: () => center.model,
