@@ -100,12 +100,14 @@ export class Accounts {
   }
   #remove(id) { try { rmSync(join(this.#o.root, id), {recursive: true, force: true}); } catch (e) { this.#o.log(`the folder of an account stays: ${e.code}`); } }
   /** Written down first: until #switched nobody could tell whose sign-in is in place. */
-  #begin(to) { this.#state.moving = to; this.#save(); }
+  #begin(to) { this.#state.moving = to; delete this.#state.renew; this.#save(); }
   #switched(to) {
     const {selected, accounts} = this.#state;
     this.#state.selected = to;
     delete this.#state.moving;
-    if (this.#state.next === to) delete this.#state.next;
+    // Another new key may have come for it meanwhile.
+    if (this.#state.next === to && !this.#state.renew) delete this.#state.next;
+    if (selected !== to) delete this.#state.renew;
     // Nobody is signed in there any more.
     if (selected !== to && accounts[selected]?.state === 'login_required') { delete accounts[selected]; this.#remove(selected); }
     this.#save();
@@ -172,7 +174,7 @@ export class Accounts {
     const shown = key.length < 12 ? null : `…${key.slice(-4)}`, own = old.label === old.key || old.label === 'key' ? undefined : old.label;
     this.#state.accounts[id] = {state: 'ok', label: label ?? own ?? shown ?? 'key', ...(shown ? {key: shown} : {}), ...settings};
     this.#save();
-    const used = id === this.#state.selected ? {selected: true, ...await this.#switch(id)} : {};
+    const used = id === this.#state.selected ? {selected: true, ...await this.#renew()} : {};
     if (!used.selected) this.#changed();
     return {account: id, ...used, ...(warnings?.length ? {warnings} : {})};
   }
@@ -223,6 +225,7 @@ export class Accounts {
   async logout({account}) {
     const id = this.#find(account), inUse = () => id === this.#state.selected;
     if (this.#state.moving) await this.#switching?.catch(() => {});
+    if (inUse()) delete this.#state.renew;
     if (this.#state.next === id || (inUse() && this.#state.next)) this.#stay();
     if (this.#adding?.id === id) await this.cancel();
     await this.#o.logout(id);
@@ -245,11 +248,21 @@ export class Accounts {
   async select({account, interrupt = false}) {
     const id = this.#find(account);
     // A switch to itself puts a new key in place: that one is not taken back.
-    if (id === (this.#state.moving ?? this.#state.selected) && this.#state.next !== id) { this.#stay(); await this.#switching; this.#changed(); return {state: 'ok'}; }
+    if (id === (this.#state.moving ?? this.#state.selected) && this.#state.next !== id && !this.#state.renew) { this.#stay(); await this.#switching; this.#changed(); return {state: 'ok'}; }
     return this.#switch(id, interrupt);
   }
   /** Puts the account in use in place again after the running turns, for new settings of the APP. */
-  async refresh() { return this.#state.next ? {state: 'waiting', turns: this.#o.gate.count} : this.#switch(this.#state.selected); }
+  refresh() { return this.#renew(); }
+  /** renew: the account in use has something new to put in place. It outlives a switch that is chosen and taken back; after a
+   *  switch to another account it is in place whenever this one is used again. */
+  async #renew() {
+    const {next, selected} = this.#state;
+    this.#state.renew = true;
+    if (!next || next === selected) return this.#switch(selected);
+    this.#save();
+    this.#changed();
+    return {state: 'waiting', turns: this.#o.gate.count};
+  }
   async #switch(id, interrupt = false) {
     const {gate} = this.#o;
     this.#state.next = id;
@@ -278,7 +291,7 @@ export class Accounts {
         this.#switched(to);
       }
     } catch (e) {
-      delete this.#state.next; delete this.#state.moving;
+      delete this.#state.next; delete this.#state.moving; delete this.#state.renew;
       this.#save();
       this.#o.log(`the account was not switched: ${e.message}`);
       throw e;

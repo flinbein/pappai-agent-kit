@@ -385,7 +385,10 @@ export function createAgent({runtime, self, config, provider, startBackend, keyM
     if (a !== 'self') await stopLocal();
     if (sessions || logins) throw new MethodError('provider_in_use', 'The sessions and the accounts of this APP belong to its present provider. Delete the sessions and sign out of all accounts first, or use another APP', {path: '/provider', sessions, accounts: logins});
   }
-  async function setConfig({config: next, baseVersion, strict = false}) {
+  /** What changes the provider and what adds a key take turns: a key must not end up at another provider than the one that has checked it. */
+  let changing = Promise.resolve();
+  const inTurn = run => (...input) => { const done = changing.then(() => run(...input)); changing = done.catch(() => {}); return done; };
+  const setConfig = inTurn(async ({config: next, baseVersion, strict = false}) => {
     const checked = config.validate(next);
     await keepProvider(checked);
     const warnings = await warningsOf(checked);
@@ -394,7 +397,7 @@ export function createAgent({runtime, self, config, provider, startBackend, keyM
     await apply();
     void statusChanged();
     return {version, warnings};
-  }
+  });
   const models = async () => ({models: await (await local()).models?.() ?? []});
   async function signedIn() {
     if (mode() !== 'self') { await config.set({config: c => ({...c, account: 'self'})}); await apply(); }
@@ -432,7 +435,7 @@ export function createAgent({runtime, self, config, provider, startBackend, keyM
     return {account: added.account, ...(own.start ? await own.start() : {window: true})};
   }
   /** Signs in with a key. In an APP that has no account of its own yet it becomes that. */
-  async function addKey(input) {
+  const addKey = inTurn(async input => {
     const first = mode() !== 'self', {accounts, account: own} = await local();
     let done;
     try { done = await accounts.loginWithKey(JSON.parse(JSON.stringify(input))); } catch (e) { if (first && mode() !== 'self' && !own.signIn) await stopLocal(); throw e; }
@@ -440,7 +443,7 @@ export function createAgent({runtime, self, config, provider, startBackend, keyM
     const told = result(done);
     await signedIn();
     return told;
-  }
+  });
 
   /** What the form does with the APP itself. */
   const central = {
@@ -451,13 +454,13 @@ export function createAgent({runtime, self, config, provider, startBackend, keyM
       return lacks && permission(lacks);
     },
     accountOf: lease => accountState({account: {lease}}),
-    async use(lease) {
+    use: inTurn(async lease => {
       await keepProvider({});
       const {version} = await config.set({config: ({limits: _, provider: __, ...c}) => ({...c, account: {lease}})});
       await apply();
       void statusChanged();
       return {version};
-    },
+    }),
     pending: async () => { const now = backend && await backend.catch(() => null); return now?.account?.signIn ?? now?.accounts?.pending ?? null; },
     logins: async () => mode() === 'self' ? await (await local()).accounts?.list() ?? null : null,
     addLogin,
@@ -465,7 +468,7 @@ export function createAgent({runtime, self, config, provider, startBackend, keyM
     /** Nothing is stored: the form asks before it changes the configuration. */
     async keyModels({key, provider: next}) {
       const own = next ? config.validate({provider: next}).provider : settings().provider;
-      if (next) await keepProvider({provider: own});
+      if (next) await inTurn(keepProvider)({provider: own});
       return own ? keyModels({provider: own, key}) : [];
     },
     setLogin: async input => (await several()).settings(input),

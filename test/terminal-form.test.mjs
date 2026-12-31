@@ -557,3 +557,30 @@ test('an APP that knows no keys offers none, and images are offered only where t
   await other.until(() => other.of('save').length);
   assert.deepEqual([other.of('save')[0].config.defaults.model, other.of('save')[0].config.provider], ['v/model-7', OWN]);
 });
+
+const EMPTY = () => { const {account: _, ...config} = CONFIG; return {keys: true, config, account: {mode: null, state: 'unconfigured'}}; };
+test('a key that is not kept in the end leaves the APP without the provider', async t => {
+  const w = await world(t, {size: BIG, state: EMPTY(), answers: {keyModels: () => offered, save: ({config}, w) => { w.state.config = config; w.state.version++; return {version: w.state.version, warnings: []}; },
+    addLogin: () => { throw new MethodError('provider_unreachable', 'gone away'); }}});
+  await go(w, 'account');
+  await w.press('provider'); await w.fill('key:address', OWN.baseUrl); await w.fill('key:value', KEY); await w.press('key:next');
+  await w.press('key:model:plain'); await w.press('key:done'); await w.see('gone away');
+  assert.deepEqual(w.of('save').map(x => x.config.provider), [{baseUrl: OWN.baseUrl}, undefined]);
+});
+test('an APP without keys goes back to OpenAI', async t => {
+  const w = await world(t, {size: BIG, state: {keys: true, config: {...CONFIG, provider: OWN}, account: {mode: 'self', state: 'login_required', service: OWN.name}, logins: {accounts: []}},
+    answers: {save: ({config}, w) => { w.state.config = config; w.state.account = {mode: 'self', state: 'login_required'}; w.state.version++; return {warnings: []}; }}});
+  await go(w, 'account');
+  await w.press('openai'); await w.until(() => w.has('signIn'));
+  assert.ok(!('provider' in w.of('save')[0].config) && !w.has('openai'));
+});
+test('the same address written otherwise keeps the provider as it is, and a short key can be replaced', async t => {
+  const w = await world(t, {size: BIG, state: {keys: true, config: {...CONFIG, provider: {...OWN, models: [{id: 'own'}]}}, account: {mode: 'self', state: 'login_required', service: OWN.name}, logins: {accounts: []}}, answers: {keyModels: () => offered}});
+  await go(w, 'account');
+  await w.press('provider'); await w.fill('key:address', `${OWN.baseUrl}/`); await w.fill('key:value', KEY); await w.press('key:next'); await w.press('key:model:plain'); await w.press('key:done');
+  await w.until(() => w.of('addLogin').length);
+  assert.deepEqual(w.of('save'), []);
+  const short = await world(t, {size: BIG, state: {...structuredClone(KEYED), logins: {accounts: [...KEYED.logins.accounts, {account: 'a2', label: 'key', state: 'expired', model: 'plain'}]}}});
+  await go(short, 'account'); await short.until(() => short.has('replace:a1'));
+  assert.deepEqual([short.has('replace:a2'), short.has('again:a2')], [true, false]);
+});

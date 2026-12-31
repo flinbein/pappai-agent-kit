@@ -258,3 +258,44 @@ test('a key ends the sign-in with a browser that waits for the same account', as
   await w.accounts.loginWithKey({account: b, key: KEY});
   assert.deepEqual([w.accounts.pending, w.freed], [null, [b, b]]);
 });
+
+/** An account in use with a new key that waits for a turn. */
+async function renewing(t) {
+  const used = [], w = world(t, {use: async (_, from, to) => { used.push([from, to]); }});
+  await w.accounts.loginWithKey({key: 'first-key-000001', model: 'm'});
+  const {account} = await w.accounts.loginWithKey({key: 'other-key-000002', model: 'n'});
+  used.length = 0; w.turns = 1;
+  return {...w, used, account, end: async () => { w.turns = 0; w.gate.changed(); await tick(); }};
+}
+test('a new key of the account in use is put in place also when a switch was chosen and taken back', async t => {
+  const w = await renewing(t);
+  assert.equal((await w.accounts.loginWithKey({account: 'main', key: 'third-key-000003'})).state, 'waiting');
+  await w.accounts.select({account: w.account});
+  assert.deepEqual(await w.accounts.select({account: 'main'}), {state: 'waiting', turns: 1});
+  await w.end();
+  assert.deepEqual([w.used, w.accounts.switching, w.gate.closed], [[['main', 'main']], null, false]);
+});
+test('a new key does not take back a switch that waits', async t => {
+  const w = await renewing(t);
+  await w.accounts.select({account: w.account});
+  assert.equal((await w.accounts.loginWithKey({account: 'main', key: 'third-key-000003'})).state, 'waiting');
+  assert.equal(w.accounts.switching.account, w.account);
+  await w.end();
+  assert.deepEqual([w.used, w.accounts.selected, w.accounts.switching], [[['main', w.account]], w.account, null]);
+});
+test('a key that comes while the last one is put in place is put in place too', async t => {
+  let go; const held = new Promise(r => { go = r; }), used = [];
+  const w = world(t, {use: async (_, from, to) => { used.push([from, to]); if (used.length === 1) await held; }});
+  await w.accounts.loginWithKey({key: 'first-key-000001', model: 'm'});
+  const second = w.accounts.refresh(); await tick();
+  const third = w.accounts.loginWithKey({account: 'main', key: 'third-key-000003'}); await tick();
+  go(); await Promise.all([second, third]);
+  assert.deepEqual([used.length, w.accounts.switching, w.gate.closed], [2, null, false]);
+});
+test('signing out forgets the new key that waited', async t => {
+  const w = await renewing(t);
+  await w.accounts.loginWithKey({account: 'main', key: 'third-key-000003'});
+  await w.accounts.logout({account: 'main'});
+  await w.end();
+  assert.deepEqual([w.used, w.accounts.switching, w.gate.closed], [[], null, false]);
+});

@@ -703,3 +703,13 @@ test('the form tries a key at an address before anything is stored', async t => 
   await assert.rejects(form.keyModels({key: 'k', provider: {baseUrl: 'https://x.example'}}), {code: 'provider_in_use'});
   await form.setLogin({account: 'main', model: 'n'});
 });
+
+test('the provider does not change while a key is being added', async t => {
+  const accounts = keyed(), a = await app(t, workspace(), 'A', {account: 'self', provider: OWN}, {accounts, other: true}), held = Promise.withResolvers(), add = accounts.loginWithKey, order = [];
+  accounts.loginWithKey = async x => { order.push('adding'); await held.promise; const r = await add.call(accounts, x); order.push('added'); return r; };
+  const adding = a.call('codex.accounts.login', {key: 'k', model: 'm'}), changing = assert.rejects(a.call('agent.config.set', {config: {account: 'self', provider: {baseUrl: 'https://other.example'}}}), {code: 'provider_in_use'}).then(() => order.push('refused'));
+  await new Promise(r => setTimeout(r, 30));
+  held.resolve();
+  await Promise.all([adding, changing]);
+  assert.deepEqual([order, a.store.get().config.provider.baseUrl], [['adding', 'added', 'refused'], OWN.baseUrl]);
+});

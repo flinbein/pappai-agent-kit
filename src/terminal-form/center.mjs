@@ -135,6 +135,7 @@ export function createCenterPages({form, api, run, clean, shell: getShell, onSta
         if (!state.logins?.accounts.length) ui.button(row, {key: 'key:add', label: custom ? 'Add a key' : 'Use an API key', kind: custom ? 'primary' : 'normal', onPress: () => openKey({})});
         if (a.mode !== 'lease' && !state.logins?.accounts.length) ui.button(row, {key: 'provider', label: 'Use another provider', onPress: () => openKey({address: state.config.provider?.baseUrl ?? ''})});
       }
+      if (state.keys && custom && a.mode !== 'lease' && !state.logins?.accounts.length) ui.button(row, {key: 'openai', label: 'Back to OpenAI', onPress: async () => { if (await act('Saving…', () => saveProvider(null))) show('account', 'signIn'); }});
       if (custom) { /* it knows no other sign-in */ } else if (!signedIn()) ui.button(row, {key: 'signIn', label: a.mode === 'lease' ? 'Sign in here instead' : 'Sign in', kind: a.mode === 'lease' ? 'normal' : 'primary', onPress: signInHere});
       else if (!state.logins) ui.button(row, {key: 'signOut', label: 'Sign out', kind: 'danger', onPress: signOut});
     }
@@ -197,12 +198,18 @@ export function createCenterPages({form, api, run, clean, shell: getShell, onSta
     if (f.only && !state.config.provider) ui.button(row, {key: 'key:none', label: 'Use the default model', onPress: () => { f.model = null; return finishKey(); }});
     ui.button(row, {key: 'key:cancel', label: 'Cancel', onPress: () => closeKey('key:add')});
   }
+  const saveProvider = (provider, baseVersion = state.version) => { const {provider: _, ...config} = state.config; return api.save({config: {...config, ...(provider ? {provider} : {})}, baseVersion}); };
+  const plainAddress = text => { try { return new URL(text).href.replace(/\/+$/, ''); } catch { return text; } };
   async function finishKey() {
     const f = keyForm, provider = f.address !== undefined ? {baseUrl: f.address.trim()} : null;
     const done = await act('Saving…', async () => {
       if (f.only) return api.setLogin({account: f.account, model: f.model, effort: f.model && f.effort || null});
-      if (provider && provider.baseUrl !== state.config.provider?.baseUrl) await api.save({config: {...state.config, provider}, baseVersion: state.version});
-      return api.addLogin({...(f.account ? {account: f.account} : {}), key: f.key, ...(f.label.trim() ? {label: f.label.trim()} : {}), ...(f.model ? {model: f.model} : {}), ...(f.effort ? {effort: f.effort} : {})});
+      const old = state.config.provider, saved = provider && plainAddress(provider.baseUrl) !== plainAddress(old?.baseUrl) ? await saveProvider(provider) : null;
+      try { return await api.addLogin({...(f.account ? {account: f.account} : {}), key: f.key, ...(f.label.trim() ? {label: f.label.trim()} : {}), ...(f.model ? {model: f.model} : {}), ...(f.effort ? {effort: f.effort} : {})}); } catch (e) {
+        // Without the key the address is of no use, and who leaves the form expects that nothing has changed.
+        if (saved) await saveProvider(old, saved.version).catch(() => {});
+        throw e;
+      }
     });
     if (!done || keyForm !== f) return;
     closeKey(f.only ? `model:${f.account}` : 'key:add');
@@ -232,8 +239,8 @@ export function createCenterPages({form, api, run, clean, shell: getShell, onSta
       if (a.model) ui.text(s, `  Model: ${clean(a.model)}${a.effort ? ` · effort ${clean(a.effort)}` : ''}`, {fg: theme.dim, wrapMode: 'word'});
       const row = ui.row(s, {marginBottom: 1});
       if (!a.selected && a.state === 'ok' && switching?.account !== a.account) ui.button(row, {key: `select:${a.account}`, label: 'Use', onPress: () => switchTo(a.account)});
-      if (!a.selected && a.state === 'expired' && !a.key && !waits()) ui.button(row, {key: `again:${a.account}`, label: 'Sign in again', onPress: () => addLogin({account: a.account})});
-      if (state.keys && a.key) ui.button(row, {key: `replace:${a.account}`, label: 'Replace the key', ...(a.state === 'expired' ? {kind: 'primary'} : {}), onPress: () => openKey({account: a.account, name: called(a)})});
+      if (!a.selected && a.state === 'expired' && !a.key && !state.config.provider && !waits()) ui.button(row, {key: `again:${a.account}`, label: 'Sign in again', onPress: () => addLogin({account: a.account})});
+      if (state.keys && (a.key || state.config.provider)) ui.button(row, {key: `replace:${a.account}`, label: 'Replace the key', ...(a.state === 'expired' ? {kind: 'primary'} : {}), onPress: () => openKey({account: a.account, name: called(a)})});
       // At OpenAI each account has models of its own, and only those of the one in use are known.
       if (state.keys && (a.selected || state.config.provider) && signedIn()) ui.button(row, {key: `model:${a.account}`, label: 'Model…', onPress: () => chooseModel(a)});
       ui.button(row, {key: `logout:${a.account}`, label: 'Sign out', kind: 'danger', onPress: () => a.selected ? signOut(a.account) : dropLogin(a)});
