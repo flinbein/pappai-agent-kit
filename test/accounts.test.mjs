@@ -237,3 +237,10 @@ test('signing in again with a browser keeps the model', async t => {
   await w.accounts.login({account: b}); w.signs[b].end(B); await tick();
   assert.equal((await w.accounts.list()).accounts.find(a => a.account === b).model, 'm');
 });
+
+test('a key ends the sign-in with a browser that waits for the same account', async t => {
+  const w = world(t), b = await w.add(B);
+  await w.accounts.login({account: b});
+  await w.accounts.loginWithKey({account: b, key: KEY});
+  assert.deepEqual([w.accounts.pending, w.freed], [null, [b, b]]);
+});

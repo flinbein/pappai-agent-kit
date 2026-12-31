@@ -166,6 +166,7 @@ export class Accounts {
     const {selected} = this.#state, id = account !== undefined ? this.#find(account) : (await this.#look(selected)).state === 'login_required' ? selected : `a${randomUUID().slice(0, 8)}`;
     const old = account !== undefined ? this.#state.accounts[id] : {}, settings = this.#merge(old, {model, effort});
     let warnings;
+    if (this.#adding?.id === id) await this.cancel();
     try { ({warnings} = await this.#o.addKey(id, key, settings)); } catch (e) { if (!this.#state.accounts[id]) this.#remove(id); throw e; }
     // Of a short one, such as a server at home may have, four characters would be too much.
     const shown = key.length < 12 ? null : `…${key.slice(-4)}`, own = old.label === old.key || old.label === 'key' ? undefined : old.label;
