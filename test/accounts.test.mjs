@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, mkdtempSync, readdirSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
@@ -46,13 +46,13 @@ test('who waits leaves with the caller, with an interruption and after the time'
 });
 
 /** Accounts whose sign-ins are played: status[id] is what the provider says. */
-function world(t, {home = mkdtempSync(join(tmpdir(), 'accounts-')), status = {main: {state: 'ok', label: 'a@x', plan: 'plus'}}, use} = {}) {
-  const w = {home, status, moves: [], turns: 0, interrupted: 0, signs: {}, freed: [], changes: 0};
+function world(t, {home = mkdtempSync(join(tmpdir(), 'accounts-')), status = {main: {state: 'ok', label: 'a@x', plan: 'plus'}}, use, addKey, check} = {}) {
+  const w = {home, status, moves: [], turns: 0, interrupted: 0, signs: {}, freed: [], changes: 0, keys: []};
   w.gate = new Gate({turns: () => w.turns});
   w.accounts = new Accounts({file: join(home, 'accounts.json'), root: join(home, 'logins'), gate: w.gate, log: () => {},
     status: async id => status[id] ?? {state: 'login_required'}, logout: async id => { status[id] = {state: 'login_required'}; },
     signIn: async id => { mkdirSync(join(home, 'logins', id), {recursive: true}); let heard; return w.signs[id] = {signIn: null, status: async () => status[id] ?? {state: 'login_required'}, async start() { return this.signIn = {url: 'u', userCode: 'C'}; }, async cancel() { this.signIn = null; }, onChange: f => { heard = f; }, end: s => { status[id] = s; heard(s, {signedIn: true}); }}; },
-    free: async id => { w.freed.push(id); }, move: (from, to) => { w.moves.push([from, to]); }, ...(use ? {use: (...x) => use(w, ...x)} : {}), interrupt: async () => { w.interrupted++; w.turns = 0; w.gate.changed(); }});
+    free: async id => { w.freed.push(id); }, move: (from, to) => { w.moves.push([from, to]); }, ...(use ? {use: (...x) => use(w, ...x)} : {}), addKey: async (...x) => { w.keys.push(x); const r = await addKey?.(w, ...x); status[x[0]] = {state: 'ok'}; return r ?? {}; }, ...(check ? {check} : {}), interrupt: async () => { w.interrupted++; w.turns = 0; w.gate.changed(); }});
   w.accounts.onChange(() => { w.changes++; });
   w.add = async s => { const {account} = await w.accounts.login(); w.signs[account].end(s); await tick(); return account; };
   return w;
@@ -162,4 +162,78 @@ test('signing out takes an account off the list, and ends a switch to it', async
   assert.deepEqual([w.accounts.selected, (await w.accounts.list()).accounts.map(a => a.account)], ['main', [c]]);
   await w.accounts.select({account: c});
   assert.deepEqual((await w.accounts.list()).accounts.map(a => a.account), [c]);
+});
+
+const KEY = 'abcdefgh-ijkl-0001', EMPTY = () => ({main: {state: 'login_required'}});
+
+test('the first key takes the empty place and is in use, the next one stays beside it', async t => {
+  const w = world(t, {status: EMPTY()});
+  assert.deepEqual(await w.accounts.loginWithKey({key: ` ${KEY}\r\n`, model: 'm', effort: 'high'}), {account: 'main', selected: true, state: 'ok'});
+  assert.deepEqual([w.keys, w.moves], [[['main', KEY, {model: 'm', effort: 'high'}]], [['main', 'main']]]);
+  const next = await w.accounts.loginWithKey({key: 'abcdefgh-ijkl-0002', label: 'spare', model: 'n'});
+  assert.match(next.account, /^a/);
+  assert.ok(!next.selected);
+  assert.deepEqual((await w.accounts.list()).accounts, [{account: 'main', label: '…0001', key: '…0001', state: 'ok', selected: true, model: 'm', effort: 'high'}, {account: next.account, label: 'spare', key: '…0002', state: 'ok', model: 'n'}]);
+  assert.deepEqual(w.accounts.defaults, {model: 'm', effort: 'high'});
+  await w.accounts.select({account: 'spare'});
+  assert.deepEqual(w.accounts.defaults, {model: 'n'});
+  const file = readFileSync(join(w.home, 'accounts.json'), 'utf8');
+  assert.ok(!file.includes('abcdefgh'));
+  assert.deepEqual((await world(t, w).accounts.list()).accounts.map(a => a.model), ['m', 'n']);
+});
+
+test('what is no key is refused before anybody is asked, and a short one is not shown in parts', async t => {
+  const w = world(t, {status: EMPTY()});
+  for (const key of [undefined, '', ' \n', 'two words', 'line\nbreak', 'ключ']) await assert.rejects(w.accounts.loginWithKey({key}), {code: 'invalid_key'});
+  assert.deepEqual(w.keys, []);
+  await w.accounts.loginWithKey({key: 'local'});
+  const [{label, key}] = (await w.accounts.list()).accounts;
+  assert.deepEqual([label, key], ['key', undefined]);
+});
+
+test('a key that the provider refuses leaves nothing', async t => {
+  const w = world(t, {addKey: async (w, id) => { mkdirSync(join(w.home, 'logins', id), {recursive: true}); throw Object.assign(new Error('no'), {code: 'invalid_key'}); }});
+  await assert.rejects(w.accounts.loginWithKey({key: KEY}), {code: 'invalid_key'});
+  assert.deepEqual([(await w.accounts.list()).accounts.map(a => a.account), readdirSync(join(w.home, 'logins')), w.accounts.selected], [['main'], [], 'main']);
+});
+
+test('a new key of the account in use waits for the turns and keeps the rest', async t => {
+  const w = world(t, {status: EMPTY()});
+  await w.accounts.loginWithKey({key: KEY, model: 'm'});
+  w.moves.length = 0;
+  w.turns = 1;
+  assert.deepEqual(await w.accounts.loginWithKey({account: 'main', key: 'abcdefgh-ijkl-0009'}), {account: 'main', selected: true, state: 'waiting', turns: 1});
+  assert.deepEqual([w.moves, w.gate.closed, w.keys.at(-1)[2]], [[], true, {model: 'm'}]);
+  // Choosing it again is no way to take the key back.
+  assert.equal((await w.accounts.select({account: 'main'})).state, 'waiting');
+  w.turns = 0; w.gate.changed(); await tick();
+  assert.deepEqual([w.moves, w.gate.closed], [[['main', 'main']], false]);
+  const [a] = (await w.accounts.list()).accounts;
+  assert.deepEqual([a.label, a.model], ['…0009', 'm']);
+});
+
+test('a new key of another account touches no turn', async t => {
+  const w = world(t), {account} = await w.accounts.loginWithKey({key: KEY, label: 'spare'});
+  w.turns = 1;
+  await w.accounts.loginWithKey({account: 'spare', key: 'abcdefgh-ijkl-0009'});
+  assert.deepEqual([w.moves, w.gate.closed, (await w.accounts.list()).accounts.find(a => a.account === account).label], [[], false, 'spare']);
+});
+
+test('the model of an account can be changed and taken away, and stays when its state is read', async t => {
+  const w = world(t, {check: async (id, {model}) => { if (model === 'none') throw Object.assign(new Error('no'), {code: 'model_not_found'}); }});
+  await w.accounts.settings({account: 'main', model: 'm', effort: 'low'});
+  w.status.main = {state: 'ok', label: 'new@x', plan: 'pro'};
+  assert.deepEqual((await w.accounts.list()).accounts, [{account: 'main', label: 'new@x', plan: 'pro', state: 'ok', selected: true, model: 'm', effort: 'low'}]);
+  await assert.rejects(w.accounts.settings({account: 'main', model: 'none'}), {code: 'model_not_found'});
+  await w.accounts.settings({account: 'main', effort: null});
+  assert.deepEqual(w.accounts.defaults, {model: 'm'});
+  await w.accounts.settings({account: 'main', model: null});
+  assert.deepEqual(w.accounts.defaults, {});
+});
+
+test('signing in again with a browser keeps the model', async t => {
+  const w = world(t), b = await w.add(B);
+  await w.accounts.settings({account: b, model: 'm'});
+  await w.accounts.login({account: b}); w.signs[b].end(B); await tick();
+  assert.equal((await w.accounts.list()).accounts.find(a => a.account === b).model, 'm');
 });

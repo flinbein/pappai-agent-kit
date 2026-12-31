@@ -71,13 +71,16 @@ export class Accounts {
    * @param {(id: string) => Promise<object>} options.signIn  an object with signIn, start() or open(), cancel(), status() and onChange(), for an account that is not in use
    * @param {(id: string) => Promise<void>} [options.free]  that object is not needed any more
    * @param {(id: string) => Promise<void>} options.logout
-   * @param {(from: string, to: string) => void} [options.move]  puts the sign-in in place while the provider does not run; doing it again must do no harm, and when it throws nothing has changed
+   * @param {(from: string, to: string) => void} [options.move]  (both are the same for a new key of the account in use) puts the sign-in in place while the provider does not run; doing it again must do no harm, and when it throws nothing has changed
    * @param {(from: string, to: string) => Promise<void>} [options.use]  the same while it runs
    * @param {() => Promise<void>} options.interrupt  ends all turns
+   * @param {(id: string, key: string, settings: {model?: string, effort?: string}) => Promise<{warnings?: string[]}>} [options.addKey]  checks a key and
+   *   keeps it for this account; when it throws nothing has changed. For the account in use, use(id, id) puts it in place afterwards
+   * @param {(id: string, settings: {model?: string, effort?: string}) => Promise<void>} [options.check]  throws when the account cannot have these settings
    */
   constructor(options) {
     const move = options.move ?? (() => {});
-    this.#o = {free: async () => {}, use: async (from, to) => move(from, to), log: m => console.error(m), ...options};
+    this.#o = {check: async () => {}, free: async () => {}, use: async (from, to) => move(from, to), log: m => console.error(m), ...options};
     this.#state = {selected: 'main', accounts: {main: {}}};
     let text = null;
     try { text = readFileSync(options.file, 'utf8'); } catch (e) { if (e.code !== 'ENOENT') throw e; }
@@ -119,6 +122,8 @@ export class Accounts {
   get selected() { return this.#state.selected; }
   /** {account, turns} while a switch waits, else null. */
   get switching() { const {next} = this.#state; return next ? {account: next, turns: this.#o.gate.count} : null; }
+  /** What the account in use gives to the turns of a session without a choice: {model?, effort?}. */
+  get defaults() { const {model, effort} = this.#state.accounts[this.#state.selected] ?? {}; return {...(model ? {model} : {}), ...(effort ? {effort} : {})}; }
   /** What a sign-in beside the account in use waits for, as `signIn` of that object. */
   get pending() { return this.#adding?.own.signIn ?? null; }
 
@@ -127,12 +132,12 @@ export class Accounts {
     const now = await this.#o.status(id).catch(e => { this.#o.log(`the state of an account is not known: ${e.message}`); return null; }), entry = this.#state.accounts[id];
     if (!now || !entry) return entry ?? {state: 'login_required'};
     const {state, label = entry.label, plan = entry.plan} = now;
-    if (state !== entry.state || label !== entry.label || plan !== entry.plan) { this.#state.accounts[id] = {state, ...(label ? {label} : {}), ...(plan ? {plan} : {})}; this.#save(); }
+    if (state !== entry.state || label !== entry.label || plan !== entry.plan) { const {label: _, plan: __, ...rest} = entry; this.#state.accounts[id] = {...rest, state, ...(label ? {label} : {}), ...(plan ? {plan} : {})}; this.#save(); }
     return this.#state.accounts[id];
   }
   async list() {
     const rows = await Promise.all(Object.keys(this.#state.accounts).map(async id => ({account: id, ...await this.#look(id)}))), {selected} = this.#state;
-    return {accounts: rows.filter(r => r.state !== 'login_required').map(({account, label, plan, state}) => ({account, ...(label ? {label} : {}), ...(plan ? {plan} : {}), state, ...(account === selected ? {selected: true} : {})})),
+    return {accounts: rows.filter(r => r.state !== 'login_required').map(({account, label, plan, key, state, model, effort}) => ({account, ...(label ? {label} : {}), ...(plan ? {plan} : {}), ...(key ? {key} : {}), state, ...(account === selected ? {selected: true} : {}), ...(model ? {model} : {}), ...(effort ? {effort} : {})})),
       ...(this.switching ? {switching: this.switching} : {})};
   }
 
@@ -149,6 +154,43 @@ export class Accounts {
     own.onChange((_, {signedIn} = {}) => { if (signedIn) void this.finish(id).catch(e => this.#o.log(`a new account was not kept: ${e.message}`)); });
     try { return {account: id, ...(own.start ? await own.start() : {window: true})}; } catch (e) { if (this.#adding === adding) await this.cancel(); throw e; }
   }
+  /**
+   * Signs in with a key: a new account, or a new key of a known one. Without a sign-in yet the account is in use at once.
+   * Answers {account, selected?, state?, turns?, warnings?}: state and turns as select() for the account in use.
+   */
+  loginWithKey(input) { return this.#signing = this.#signing.catch(() => {}).then(() => this.#loginWithKey(input)); }
+  async #loginWithKey({key: given, account, label, model, effort}) {
+    const key = typeof given === 'string' ? given.trim() : '';
+    // It becomes a header of a request.
+    if (!/^[\x21-\x7e]+$/.test(key)) throw new MethodError('invalid_key', 'A key is one word without spaces', {path: '/key'});
+    const {selected} = this.#state, id = account !== undefined ? this.#find(account) : (await this.#look(selected)).state === 'login_required' ? selected : `a${randomUUID().slice(0, 8)}`;
+    const old = account !== undefined ? this.#state.accounts[id] : {}, settings = this.#merge(old, {model, effort});
+    let warnings;
+    try { ({warnings} = await this.#o.addKey(id, key, settings)); } catch (e) { if (!this.#state.accounts[id]) this.#remove(id); throw e; }
+    // Of a short one, such as a server at home may have, four characters would be too much.
+    const shown = key.length < 12 ? null : `…${key.slice(-4)}`, own = old.label === old.key || old.label === 'key' ? undefined : old.label;
+    this.#state.accounts[id] = {state: 'ok', label: label ?? own ?? shown ?? 'key', ...(shown ? {key: shown} : {}), ...settings};
+    this.#save();
+    const used = id === this.#state.selected ? {selected: true, ...await this.#switch(id)} : {};
+    if (!used.selected) this.#changed();
+    return {account: id, ...used, ...(warnings?.length ? {warnings} : {})};
+  }
+  #merge({model, effort}, given) {
+    const next = {model: given.model === undefined ? model : given.model, effort: given.effort === undefined ? effort : given.effort};
+    return {...(next.model ? {model: next.model} : {}), ...(next.effort ? {effort: next.effort} : {})};
+  }
+  /** The model and the effort of an account; null takes one away. */
+  async settings({account, model, effort}) {
+    const id = this.#find(account);
+    await this.#o.check(id, this.#merge(this.#state.accounts[id], {model, effort}));
+    const now = this.#state.accounts[id];
+    if (!now) throw new MethodError('account_not_found', 'No such account', {path: '/account'});
+    const {model: _, effort: __, ...rest} = now;
+    this.#state.accounts[id] = {...rest, ...this.#merge(now, {model, effort})};
+    this.#save();
+    this.#changed();
+    return {};
+  }
   /** The program that signs in, for an account whose sign-in has a window. */
   open(id) {
     if (this.#adding?.id !== id) throw new MethodError('account_not_found', 'This sign-in was cancelled');
@@ -162,7 +204,8 @@ export class Accounts {
     if (this.#adding !== adding) return false;
     if (now.state !== 'ok') { await this.cancel(); return false; }
     this.#adding = null;
-    this.#state.accounts[id] = {state: 'ok', ...(now.label ? {label: now.label} : {}), ...(now.plan ? {plan: now.plan} : {})};
+    const {model, effort} = this.#state.accounts[id] ?? {};
+    this.#state.accounts[id] = {...(model ? {model} : {}), ...(effort ? {effort} : {}), state: 'ok', ...(now.label ? {label: now.label} : {}), ...(now.plan ? {plan: now.plan} : {})};
     this.#save();
     await this.#o.free(id);
     this.#changed();
@@ -182,7 +225,7 @@ export class Accounts {
     if (this.#state.next === id || (inUse() && this.#state.next)) this.#stay();
     if (this.#adding?.id === id) await this.cancel();
     await this.#o.logout(id);
-    if (inUse()) this.#state.accounts[id] = {...this.#state.accounts[id], state: 'login_required'}; else { delete this.#state.accounts[id]; this.#remove(id); }
+    if (inUse()) this.#state.accounts[id] = {state: 'login_required'}; else { delete this.#state.accounts[id]; this.#remove(id); }
     this.#save();
     this.#changed();
     return {};
@@ -199,8 +242,13 @@ export class Accounts {
   }
   /** interrupt: the turns that run do not hold the switch. */
   async select({account, interrupt = false}) {
-    const id = this.#find(account), {gate} = this.#o;
-    if (id === (this.#state.moving ?? this.#state.selected)) { this.#stay(); await this.#switching; this.#changed(); return {state: 'ok'}; }
+    const id = this.#find(account);
+    // A switch to itself puts a new key in place: that one is not taken back.
+    if (id === (this.#state.moving ?? this.#state.selected) && this.#state.next !== id) { this.#stay(); await this.#switching; this.#changed(); return {state: 'ok'}; }
+    return this.#switch(id, interrupt);
+  }
+  async #switch(id, interrupt = false) {
+    const {gate} = this.#o;
     this.#state.next = id;
     this.#save();
     gate.close();
