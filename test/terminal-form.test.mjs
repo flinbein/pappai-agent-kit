@@ -22,7 +22,7 @@ async function world(t, {lent = {}, sessions = [], leases = [], folder = async (
     folder: async x => { w.log.push(['folder', x]); return folder(x); },
     remove: async x => { w.log.push(['remove', x]); w.sessions = w.sessions.filter(r => r.session !== x.session); },
     state: async () => { if (w.stateFails) throw new Error('away'); return structuredClone(w.state); },
-    ...Object.fromEntries(['save', 'interrupt', 'signIn', 'cancelSignIn', 'signOut', 'addLogin', 'selectLogin', 'dropLogin', 'setLogin', 'keyModels', 'accounts', 'use', 'share', 'unshare', 'shares', 'models', 'nodes', 'folders', 'tools'].map(op => [op, async x => { w.log.push([op, x]); return answers[op]?.(x, w) ?? (['accounts', 'shares', 'models', 'keyModels', 'nodes', 'folders', 'tools'].includes(op) ? [] : {}); }])),
+    ...Object.fromEntries(['save', 'interrupt', 'signIn', 'cancelSignIn', 'signOut', 'addLogin', 'selectLogin', 'dropLogin', 'setLogin', 'keyModels', 'accounts', 'use', 'share', 'unshare', 'shares', 'models', 'nodes', 'folders', 'tools', 'sources', 'sourceSessions', 'sourceSession', 'importSession'].map(op => [op, async x => { w.log.push([op, x]); return answers[op]?.(x, w) ?? (['accounts', 'shares', 'models', 'keyModels', 'nodes', 'folders', 'tools', 'sources'].includes(op) ? [] : {}); }])),
     open: async x => { w.log.push(['open', x]); return {command: 'prog', args: [], warnings: [], close: async () => { w.log.push(['close']); }, ...await open(x, w)}; },
   };
   w.shell = openForm(s.renderer, {form: {title: 'Codex', self: 'ME', lent}, api, searchMs: 10, waitMs: 10, pollMs: 10, run: async x => { w.log.push(['run']); await run(x, w); }, onExit: () => { w.exits++; }});
@@ -601,4 +601,114 @@ test('a profile leaves the account of the other APP and starts from nothing', as
 test('a profile whose main APP is gone can still leave it', async t => {
   const w = await world(t, {size: BIG, state: {config: {...CONFIG, account: {lease: 'L'}, limits: undefined}, account: {mode: 'lease', lease: 'L', state: 'lease_closed'}}});
   await go(w, 'account'); await w.until(() => w.has('disconnect'));
+});
+
+// ---- Sessions of other APPs
+
+const SOURCES = [{node: 'A', name: 'Claude home', agent: 'claude'}, {node: 'B', name: 'DeepSeek', agent: 'codex', service: 'api.deepseek.com'}, {node: 'C', name: 'Old', agent: 'codex', problem: 'It has no account yet'}];
+const FULL = {format: 'codex/openai', level: 'full', bytes: 2_500_000, messages: 12, actions: 30, loses: ['instructions']}, ONLY = {format: 'history', level: 'history', bytes: 40_000, messages: 12, actions: 28, loses: ['instructions', 'reasoning', 'images']};
+const other = {sources: () => SOURCES, sourceSessions: ({search}) => ({sessions: [row('X'), row('Y')].filter(s => !search || s.title.includes(search))}), sourceSession: () => ({tokens: 52_000, window: 200_000, away: false, to: 'OpenAI', levels: [FULL, ONLY]}),
+  importSession: (x, w) => { w.sessions = [row('NEW', {title: 'Moved', cwd: x.cwd}), ...w.sessions]; return {session: 'NEW'}; }};
+/** The page with a session chosen. */
+async function importing(t, answers = {}, options = {}) {
+  const w = await world(t, {sessions: [row('OWN')], answers: {...other, ...answers}, ...options});
+  await w.see('Title OWN');
+  await w.press('import'); await w.see('Choose an APP');
+  await w.press('from'); await w.click('Claude home');
+  await w.see('Title X');
+  await w.press('from:X');
+  return w;
+}
+
+test('a session of another APP is chosen, described and imported, and stands in the list', async t => {
+  const w = await importing(t), f = await w.see('12 messages, 30 actions');
+  assert.match(f, /Everything goes over/); assert.match(f, /Stays behind: its instructions\./); assert.match(f, /2\.5 MB/); assert.match(f, /about 52,000 tokens of 200,000/);
+  assert.match(f, /The session itself stays where it is/); assert.match(f, /Codex, the default model, at OpenAI/);
+  // What is said about it stays in sight, and one Enter too many imports nothing.
+  assert.equal(w.shell.ui.focused().key, 'from:X'); assert.ok(!f.includes('another provider'));
+  assert.deepEqual([w.of('sourceSessions')[0], w.of('sourceSession')[0]], [{node: 'A'}, {node: 'A', session: 'X'}]);
+  await w.until(() => w.has('from:import'));
+  await w.fill('from:instructions', 'Be brief');
+  await w.press('from:import');
+  await w.see('Imported');
+  assert.deepEqual(w.of('importSession'), [{node: 'A', session: 'X', format: 'codex/openai', cwd: '/home/ann', instructions: 'Be brief'}]);
+  assert.deepEqual([w.shell.page, w.shell.ui.focused().key], ['sessions', 'open:NEW']);
+});
+
+test('a person takes only the history when they want, and hears of another provider', async t => {
+  const w = await importing(t);
+  await w.see('Everything goes over');
+  await w.press('from:level'); await w.click('Only the history');
+  const f = await w.see('28 actions');
+  assert.match(f, /Stays behind: its instructions, the reasoning of the model, images\./);
+  await w.press('from:import');
+  await w.until(() => w.of('importSession').length);
+  assert.equal(w.of('importSession')[0].format, 'history');
+  const away = await importing(t, {sourceSession: () => ({away: true, to: 'api.deepseek.com', levels: [ONLY]})});
+  assert.match(await away.see('another provider'), /goes to another provider: api\.deepseek\.com/);
+  assert.ok(!away.has('from:level'));
+});
+
+test('a level that is refused is not lowered without a question', async t => {
+  let refused = 0;
+  const w = await importing(t, {importSession: (x, w) => { if (x.format !== 'history') { refused++; throw new MethodError('agent.session_too_large', 'The session is too large'); } return other.importSession(x, w); }});
+  await w.until(() => w.has('from:import'));
+  await w.press('from:import');
+  await w.see('Only the history can still go over');
+  assert.deepEqual([refused, w.of('importSession').length], [1, 1]);
+  await w.key('enter');
+  await w.see('The session is too large');
+  assert.equal(w.of('importSession').length, 1);
+  await w.press('from:import'); await w.see('Only the history can still go over');
+  await w.key('right'); await w.key('enter');
+  await w.see('Imported');
+  assert.equal(w.of('importSession').at(-1).format, 'history');
+});
+
+test('a refusal that a lower level does not cure only says why', async t => {
+  let answer = new MethodError('agent.busy', 'A turn is running');
+  const w = await importing(t, {sourceSession: () => { if (answer) throw answer; return other.sourceSession(); }, importSession: () => { throw new MethodError('invalid_input', 'The lease does not open this folder', {path: '/cwd'}); }});
+  await w.see('A turn is running');
+  assert.ok(!w.has('from:import'));
+  answer = null;
+  await w.press('from:retry');
+  await w.until(() => w.has('from:import'));
+  await w.press('from:import');
+  await w.see('does not open this folder');
+  assert.equal(w.shell.ui.focused().key, 'folder:import');
+});
+
+test('the names of all pages fit 80 columns', async t => {
+  const w = await world(t, {size: {width: 80, height: 24}});
+  assert.match(await w.see('Import'), /Sessions New session Import Account Connections Settings Limits/);
+});
+
+test('sessions of other APPs need the permissions of a person', async t => {
+  const w = await world(t, {lent: null, answers: other});
+  await w.press('nav:import');
+  await w.see('Run with your permissions');
+  assert.deepEqual(w.of('sources'), []);
+});
+
+test('an APP that gives nothing says why, and one without sessions too', async t => {
+  const w = await world(t, {answers: {...other, sourceSessions: () => ({sessions: []})}});
+  await w.press('nav:import'); await w.see('Choose an APP');
+  await w.press('from'); await w.click('Old');
+  await w.see('It has no account yet');
+  assert.deepEqual(w.of('sourceSessions'), []);
+  await w.press('from'); await w.click('DeepSeek');
+  await w.see('It has no sessions');
+  const none = await world(t, {answers: {sources: () => []}});
+  await none.press('nav:import');
+  await none.see('No other agent');
+});
+
+test('what comes late of another APP or session changes nothing', async t => {
+  const gate = Promise.withResolvers();
+  const w = await importing(t, {sourceSession: ({session}) => session === 'X' ? gate.promise : {...other.sourceSession(), levels: [ONLY]}});
+  await w.press('from:Y');
+  await w.see('28 actions');
+  gate.resolve(other.sourceSession());
+  await sleep(50);
+  assert.ok((await w.see('28 actions')).includes('28 actions') && !(await w.frame()).includes('30 actions'));
 });

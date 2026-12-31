@@ -487,6 +487,8 @@ export function createCenterPages({form, api, run, clean, shell: getShell, onSta
       const {account: a} = state;
       return {text: a.mode === 'lease' ? 'The account of the other APP cannot be used now: see the page Account.' : a.state === 'error' ? 'The account does not answer: see the page Account.' : 'Sign in on the page Account to work with sessions.', blocks: !['expired', 'error'].includes(a.state)};
     },
+    /** The model of the settings, else that of the account; null for the usual one. */
+    get model() { return state?.config.defaults.model ?? state?.logins?.accounts.find(a => a.selected)?.model ?? null; },
     get lent() { return state?.lent; },
     get dirty() { return draft?.dirty ?? false; },
     discard: () => draft.discard(),

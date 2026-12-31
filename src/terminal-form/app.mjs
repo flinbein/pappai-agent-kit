@@ -2,6 +2,7 @@
 // chose is opened by run().
 import { openShell } from '@flinbein/pappai-tui/shell';
 import { createCenterPages } from './center.mjs';
+import { createImportPage } from './import.mjs';
 
 // Titles and names are not trusted to be one clean line.
 const clean = text => text.replace(/[\0-\x1f\x7f-\x9f]+/g, ' ').trim().slice(0, 200);
@@ -159,7 +160,9 @@ export function openForm(renderer, {form, api, run, onExit, searchMs = 250, wait
     if (!list.sessions.length && !list.search) {
       if (list.error) return;
       ui.text(page, 'There are no sessions yet.', {marginBottom: 1});
-      ui.button(page, {key: 'first', label: 'New session', kind: 'primary', onPress: () => shell.go('new')});
+      const row = ui.row(page);
+      ui.button(row, {key: 'first', label: 'New session', kind: 'primary', onPress: () => shell.go('new')});
+      ui.button(row, {key: 'import', label: 'Import a session', onPress: () => shell.go('import')});
       return;
     }
     ui.input(page, {key: 'search', label: 'Search', value: list.search, onInput: v => { list.search = v.trim(); clearTimeout(searching); searching = setTimeout(load, searchMs); }});
@@ -171,7 +174,9 @@ export function openForm(renderer, {form, api, run, onExit, searchMs = 250, wait
         ...(s.turn?.state === 'working' ? {badge: {text: 'working'}} : {}), onPress: () => select(s)});
       if (s.session === selected) details(ui, page, s);
     }
-    if (list.cursor) ui.button(page, {key: 'more', label: 'More', onPress: () => load({more: true})});
+    const row = ui.row(page);
+    if (list.cursor) ui.button(row, {key: 'more', label: 'More', onPress: () => load({more: true})});
+    ui.button(row, {key: 'import', label: 'Import a session', onPress: () => shell.go('import')});
   }
 
   function details(ui, page, s) {
@@ -210,26 +215,39 @@ export function openForm(renderer, {form, api, run, onExit, searchMs = 250, wait
   const center = createCenterPages({form, api, run, clean, shell: () => shell, ...(pollMs ? {pollMs} : {}), onState({account, first}) {
     if (JSON.stringify(center.lent) !== JSON.stringify(lent)) {
       lent = center.lent; lends = lent !== null && !lent.problem;
-      if (lends && !folders.has('new')) fill('new', {});
+      if (lends && !folders.has('new')) { fill('new', {}); fill('import', {}); }
     }
     if (first && !center.works() && shell.page === 'sessions') shell.go('account');
     // Another account has other sessions and may need more of a lease.
     if (account && !first) { list.sessions = null; void load(); if (!lent) void loadLeases(); }
   }});
 
+  const importing = createImportPage({form, api, text: {clean, titleOf, ago}, shell: () => shell, searchMs, redraw: key => center.redraw(key), model: () => center.model,
+    lends: () => ({works: lends, ...(lent?.problem ? {problem: lent.problem} : {})}),
+    folder: {field: (ui, page) => folderField(ui, page, 'import'), value: async () => { await folderOf('import').ready; return folderOf('import').value.trim(); }, reset: () => { folders.delete('import'); fill('import', {}); }},
+    async onImported(session, warnings) {
+      if (warnings.length) await shell.ask(warnings.map(clean).join('\n\n'), [{label: 'Continue', value: true}]);
+      list.search = '';
+      await load();
+      const made = list.sessions.find(s => s.session === session);
+      if (made) select(made); else shell.go('sessions', '');
+      shell.note('Imported. Open it to go on.');
+    }});
+
   const shell = openShell(renderer, {
     title: [form.title, 'terminal'],
     pages: [
       {id: 'sessions', title: 'Sessions', hint: 'Go on with a session', saves: false, render: sessionsPage},
       {id: 'new', title: 'New session', hint: 'Start from nothing', saves: false, render: newPage},
+      importing.page,
       ...center.pages,
     ],
     isDirty: () => center.dirty, onSave: center.save, onDiscard: center.discard,
     onExit,
   });
-  renderer.on('destroy', center.stop);
+  renderer.on('destroy', () => { center.stop(); importing.stop(); });
   void center.read();
   void load();
-  if (lends) fill('new', {}); else if (!lent) void loadLeases();
+  if (lends) { fill('new', {}); fill('import', {}); } else if (!lent) void loadLeases();
   return shell;
 }
