@@ -82,14 +82,14 @@ function backend(name) {
   return b;
 }
 
-async function app(t, w, id, config, {imagegen = false, exclusive = false, accounts} = {}) {
-  const store = new ConfigStore(join(mkdtempSync(join(tmpdir(), 'agent-')), 'config.json'), {validate: c => validateConfig(c, {imagegen})});
+async function app(t, w, id, config, {imagegen = false, exclusive = false, accounts, other = false} = {}) {
+  const store = new ConfigStore(join(mkdtempSync(join(tmpdir(), 'agent-')), 'config.json'), {validate: c => validateConfig(c, {imagegen, provider: other})});
   if (config) await store.set({config});
   const runtime = w.runtime(id), local = [];
   const agent = createAgent({runtime, self: id, config: store, provider: {name: 'codex', title: 'Codex', version: '1', imagegen, exclusive, accounts: !!accounts}, connectLease: w.connectLease(id), delays: [5],
     // The script of the real one takes the first folder that it can enter.
     findFolder: async (lease, folders) => [...folders, w.homes[lease]].find(f => f && (w.open[lease]?.includes(f) ?? true)) ?? null,
-    startBackend: async (publish, limits) => { const b = backend(id); b.publish = publish; b.limits = limits; if (accounts) b.accounts = accounts; local.push(b); return b; }, log: () => {}});
+    startBackend: async (publish, limits, {provider}) => { const b = backend(id); b.provider = provider; b.reconfigure = async p => { b.provider = p; b.log.push(['reconfigure', p]); }; b.publish = publish; b.limits = limits; if (accounts) b.accounts = accounts; local.push(b); return b; }, log: () => {}});
   t.after(() => agent.stop());
   w.apps[id] = agent;
   await agent.start();
@@ -625,4 +625,69 @@ test('a session that is at work or open in another window says so before the ter
   b.reads.get = row => ({session: row.session, turn: null, window: true});
   await assert.rejects(v.open({session}), {code: 'agent.session_in_use'});
   void main;
+});
+
+// ---- Keys and another provider
+
+/** Accounts with keys, as an APP has them: rows are what list() tells. */
+function keyed() {
+  const k = {rows: [], asked: [], pending: null, list: async () => ({accounts: k.rows}), cancel: async () => {},
+    async loginWithKey(input) { k.asked.push(input); if (input.key === 'bad') fail('invalid_key', 'no'); k.rows.push({account: 'main', state: 'ok', selected: true}); return {account: 'main', selected: true, state: 'ok'}; },
+    settings: async input => { k.asked.push(input); return {}; }, logout: async () => { k.rows = []; return {}; }};
+  return k;
+}
+const OWN = {baseUrl: 'https://api.example.com/v1'};
+
+test('a key signs in an APP without an account and one that has one', async t => {
+  const accounts = keyed(), a = await app(t, workspace(), 'A', null, {accounts, other: true});
+  await assert.rejects(a.call('codex.accounts.login', {key: 'bad'}), {code: 'invalid_key'});
+  assert.deepEqual([a.store.get().config.account, a.local[0].stopped], [undefined, 1]);
+  assert.deepEqual(await a.call('codex.accounts.login', {key: 'k', label: 'L', model: 'm', effort: 'low'}), {account: 'main', selected: true, state: 'ok'});
+  assert.deepEqual([a.store.get().config.account, accounts.asked.at(-1)], ['self', {key: 'k', label: 'L', model: 'm', effort: 'low'}]);
+  await a.call('codex.accounts.settings', {account: 'main', model: 'n'});
+  assert.deepEqual(accounts.asked.at(-1), {account: 'main', model: 'n'});
+  await assert.rejects(a.call('codex.accounts.login', {model: 'm'}), {code: 'invalid_input'});
+});
+
+test('another provider needs a key and is named in the state', async t => {
+  const a = await app(t, workspace(), 'A', {provider: OWN}, {accounts: keyed(), other: true, imagegen: true});
+  await assert.rejects(a.call('codex.accounts.login'), {code: 'key_required'});
+  await a.call('codex.accounts.login', {key: 'k', model: 'm'});
+  assert.deepEqual(a.local.at(-1).provider, {baseUrl: 'https://api.example.com/v1', name: 'api.example.com'});
+  const {provider, account, imagegen} = await a.call('agent.status');
+  assert.deepEqual([provider, account.service, imagegen], [{name: 'codex', version: '1', baseUrl: 'https://api.example.com/v1'}, 'api.example.com', false]);
+});
+
+test('the provider stays as long as something belongs to it', async t => {
+  const accounts = keyed(), w = workspace(), a = await app(t, w, 'A', {account: 'self', provider: OWN}, {accounts, other: true}), set = config => a.call('agent.config.set', {config});
+  w.lease('L', 'CALLER', ['A']);
+  const {session} = await a.call('agent.session.create', {lease: 'L'}), before = a.store.get();
+  for (const config of [{account: 'self'}, {account: 'self', provider: {baseUrl: 'https://other.example'}}, {account: {lease: 'X'}}]) await assert.rejects(set(config), {code: 'provider_in_use'});
+  assert.deepEqual(a.store.get(), before);
+  await a.call('agent.session.delete', {session});
+  await a.call('codex.accounts.login', {key: 'k', model: 'm'});
+  await assert.rejects(set({account: 'self'}), {code: 'provider_in_use'});
+  // Its name and its models are no other provider.
+  await set({account: 'self', provider: {...OWN, name: 'Mine'}});
+  assert.deepEqual([a.local.length, a.local[0].log.at(-1)], [1, ['reconfigure', {...OWN, name: 'Mine'}]]);
+  await a.call('codex.accounts.logout', {account: 'main'});
+  await set({account: 'self', provider: {baseUrl: 'https://other.example'}});
+  assert.deepEqual([a.local.length, a.local[0].stopped, a.local[1].provider.baseUrl], [2, 1, 'https://other.example']);
+});
+
+test('a session of OpenAI holds the provider too', async t => {
+  const w = workspace(), a = await app(t, w, 'A', {account: 'self'}, {accounts: keyed(), other: true});
+  w.lease('L', 'CALLER', ['A']);
+  await a.call('agent.session.create', {lease: 'L'});
+  await assert.rejects(a.call('agent.config.set', {config: {account: 'self', provider: OWN}}), {code: 'provider_in_use'});
+});
+
+test('a profile of an APP with another provider has no images', async t => {
+  const w = workspace(), main = await app(t, w, 'MAIN', {account: 'self', provider: OWN}, {accounts: keyed(), other: true, imagegen: true});
+  w.lease('P1', 'MAIN', ['PROFILE']); w.lease('S', 'CALLER', ['PROFILE']);
+  const profile = await app(t, w, 'PROFILE', {account: {lease: 'P1'}}, {other: true, imagegen: true});
+  const {account, imagegen} = await profile.call('agent.status');
+  assert.deepEqual([account.service, account.state, imagegen], ['api.example.com', 'ok', false]);
+  await profile.call('agent.session.create', {lease: 'S'});
+  assert.equal(main.local[0].log.at(-1)[1].access.imagegen, false);
 });

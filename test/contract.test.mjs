@@ -14,6 +14,10 @@ test('several accounts are managed by methods, and signing in only where a scrip
   const names = of => Object.keys(accountFeatures({name: 'x', title: 'X', ...of}));
   assert.deepEqual(names({}), ['x.accounts', 'x.accounts.list', 'x.accounts.select', 'x.accounts.logout']);
   assert.ok(names({login: 'Open it.'}).includes('x.accounts.login'));
+  const withKeys = accountFeatures({name: 'x', title: 'X', login: 'Open it.', key: 'Or give a key.'});
+  assert.deepEqual(Object.keys(withKeys['x.accounts.login'].schema.input.properties), ['account', 'key', 'label', 'model', 'effort']);
+  assert.deepEqual(withKeys['x.accounts.settings'].schema.input.properties.model.type, ['string', 'null']);
+  assert.ok(!names({login: 'Open it.'}).includes('x.accounts.settings'));
 });
 
 test('every session method has its twin for profiles', () => {

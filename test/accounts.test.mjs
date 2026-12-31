@@ -238,6 +238,20 @@ test('signing in again with a browser keeps the model', async t => {
   assert.equal((await w.accounts.list()).accounts.find(a => a.account === b).model, 'm');
 });
 
+test('the account in use is put in place again after the turns', async t => {
+  const w = world(t);
+  w.turns = 1;
+  assert.equal((await w.accounts.refresh()).state, 'waiting');
+  w.turns = 0; w.gate.changed(); await tick();
+  assert.deepEqual([w.moves, w.accounts.switching], [[['main', 'main']], null]);
+  const b = await w.add(B);
+  w.turns = 1;
+  await w.accounts.select({account: b});
+  // The switch that waits does it anyway.
+  await w.accounts.refresh();
+  assert.equal(w.accounts.switching.account, b);
+});
+
 test('a key ends the sign-in with a browser that waits for the same account', async t => {
   const w = world(t), b = await w.add(B);
   await w.accounts.login({account: b});

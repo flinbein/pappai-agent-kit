@@ -248,6 +248,8 @@ export class Accounts {
     if (id === (this.#state.moving ?? this.#state.selected) && this.#state.next !== id) { this.#stay(); await this.#switching; this.#changed(); return {state: 'ok'}; }
     return this.#switch(id, interrupt);
   }
+  /** Puts the account in use in place again after the running turns, for new settings of the APP. */
+  async refresh() { return this.#state.next ? {state: 'waiting', turns: this.#o.gate.count} : this.#switch(this.#state.selected); }
   async #switch(id, interrupt = false) {
     const {gate} = this.#o;
     this.#state.next = id;

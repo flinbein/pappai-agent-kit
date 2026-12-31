@@ -94,15 +94,18 @@ Whoever may call \`${terminal.name}\` may also change the settings, sign out, sh
 
 /**
  * The features of an APP with several accounts.
- * @param {{name: string, title: string, handler?: string, login?: string}} options name: before `.accounts`; login: how a script signs in, for a provider that gives an address and a code
+ * @param {{name: string, title: string, handler?: string, login?: string, key?: string}} options name: before `.accounts`; login: how a script signs in, for a provider that gives an address and a code; key: the same for a key
  */
-export function accountFeatures({name, title, handler = 'main', login}) {
+export function accountFeatures({name, title, handler = 'main', login, key}) {
   const account = describe(string, 'The ID or the e-mail address from the list.'), space = `${name}.accounts`;
   const method = (description, properties = {}, required = [], extra = {}) => ({type: 'method', handler, description, ...extra, schema: {input: object(properties, required)}});
   return {
     [space]: {type: 'document', description: `The ${title} accounts of this APP.`, doc: `This APP can be signed in with several accounts and works with one of them. The sessions belong to the APP, so they go on with any account. The page Account of \`${name}.terminal\` does the same as these methods${login ? '' : ', and only there one signs in'}. Profiles use the account that is selected here.`},
     [`${space}.list`]: method('List the accounts, and a switch that waits for running turns.', {}, [], {readOnly: true}),
-    ...(login ? {[`${space}.login`]: method(`${login} Adds an account beside the one in use. With \`account\`: sign in to that one again.`, {account})} : {}),
+    ...(login ? {[`${space}.login`]: method(`${[login, key].filter(Boolean).join(' ')} Adds an account beside the one in use. With \`account\`: sign in to that one again.`, {account, ...(key ? {
+      key: describe(string, 'An API key. It is stored in the APP, and no method gives it back.'), label: describe(string, 'How the account is called; the end of the key by default.'),
+      model: describe(string, 'With a key: the model for sessions that choose none.'), effort: describe(string, 'With a key: the effort for that model.')} : {})})} : {}),
+    ...(key ? {[`${space}.settings`]: method('Change what sessions without a choice of their own work with. null takes a value away.', {account, model: {type: ['string', 'null']}, effort: {type: ['string', 'null']}}, ['account'])} : {}),
     [`${space}.select`]: method('Work with another account. Running turns end first, and new ones wait for the switch; the answer is then `waiting`. Selecting the present account takes it back.', {account, interrupt: describe(boolean, 'Interrupt the running turns instead of waiting for them.')}, ['account']),
     [`${space}.logout`]: method('Sign out of one account. The sessions stay, and no other account takes its place by itself.', {account}, ['account']),
   };
