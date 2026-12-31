@@ -8,7 +8,7 @@ import { readLines } from './lines.mjs';
 import { MethodError } from './runtime.mjs';
 
 /** What a form may ask, besides open and close. */
-const REQUESTS = ['list', 'leases', 'folder', 'remove', 'interrupt', 'state', 'save', 'signIn', 'cancelSignIn', 'signOut', 'addLogin', 'selectLogin', 'dropLogin', 'setLogin', 'keyModels', 'accounts', 'use', 'share', 'unshare', 'shares', 'models', 'nodes', 'folders', 'tools'];
+const REQUESTS = ['list', 'leases', 'folder', 'remove', 'interrupt', 'state', 'save', 'signIn', 'cancelSignIn', 'signOut', 'addLogin', 'selectLogin', 'dropLogin', 'setLogin', 'keyModels', 'accounts', 'use', 'share', 'unshare', 'shares', 'models', 'nodes', 'folders', 'tools', 'sources', 'sourceSessions', 'sourceSession', 'importSession'];
 export const TERMINAL_SOCKET = '/tmp/pappai-agent.sock';
 
 const failure = (e, log) => {
@@ -19,18 +19,19 @@ const failure = (e, log) => {
 
 /**
  * In the persistent process. agent.openTerminal(method, input, {call}) gives {open(what)} and, for a method with a form, {form} and
- * the functions that the form calls. open gives {command, args, warnings?, ended?, close()}; a call has one window at a time.
+ * the functions that the form calls; their second argument has a `signal` for the end of the call. open gives {command, args, warnings?, ended?, close()}; a call has one window at a time.
  * The first request of a connection is `start`; the others come as {id, op, input}.
  */
 export async function serveTerminals({agent, socketPath = TERMINAL_SOCKET, log = m => console.error(m)}) {
   const sockets = new Set();
   const server = createServer(socket => {
     sockets.add(socket);
+    const left = new AbortController();
     let gone = false, visit = null, window = null, opening = Promise.resolve();
     const end = async () => { const old = window; window = null; await old?.close().catch(e => log(`a terminal was not closed: ${e.message}`)); };
     const send = message => { if (!gone) socket.write(JSON.stringify(message) + '\n'); };
     socket.on('error', () => {});
-    socket.on('close', () => { gone = true; sockets.delete(socket); void end(); });
+    socket.on('close', () => { gone = true; left.abort(); sockets.delete(socket); void end(); });
     const open = async (number, what) => {
       await end();
       if (gone) return;
@@ -50,7 +51,7 @@ export async function serveTerminals({agent, socketPath = TERMINAL_SOCKET, log =
       if (!visit) throw new MethodError('invalid_input', 'Begin with start');
       if (op === 'open' || op === 'close') return opening = opening.catch(() => {}).then(() => op === 'open' ? open(id, input) : end());
       if (!REQUESTS.includes(op) || !visit[op]) throw new MethodError('invalid_input', `No request ${op}`);
-      return visit[op](input);
+      return visit[op](input, {signal: left.signal});
     };
     readLines(socket, line => {
       const request = JSON.parse(line);

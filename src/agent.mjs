@@ -7,6 +7,7 @@ import { parseSize, sessionSettings } from './config.mjs';
 import { callersOf, checkLease } from './lease.mjs';
 import { MethodError, createPeer } from './runtime.mjs';
 import { visible } from './sessions.mjs';
+import { createSources } from './source.mjs';
 import { callStreams as startCall, readPackage, writePackage } from './transfer.mjs';
 import { createVisit } from './visit.mjs';
 
@@ -65,7 +66,7 @@ async function answerText(output, {call, stdout}) {
  *   accounts?: Accounts of accounts.mjs, for an APP with several; `account` is the one in use;
  *   account.signIn: null, or {url, userCode, expiresAt} while a sign-in waits, or {error} after one that failed; finish: the turns end now, because this APP goes on without the account
  */
-export function createAgent({runtime, self, config, provider, startBackend, keyModels, connectLease: open = connectLease, findFolder, callStreams = startCall, delays = [250, 1000, 5000, 15000], log = m => console.error(m)}) {
+export function createAgent({runtime, self, config, provider, startBackend, keyModels, connectLease: open = connectLease, findFolder, callStreams = startCall, answerMs, delays = [250, 1000, 5000, 15000], log = m => console.error(m)}) {
   const mcpLease = new McpLease(runtime, self);
   let backend = null, link = null, stopped = false;
   const settings = () => config.get().config;
@@ -226,6 +227,7 @@ export function createAgent({runtime, self, config, provider, startBackend, keyM
       remove: session => serve('session.delete', {session}, who),
       interrupt: session => serve('session.interrupt', {session}, who),
       open: ({userLease, windowLease, ...what}) => window({...what, lease: userLease, lent: windowLease}, who),
+      take: ({stream, lease, settings: given}, signal) => serve('session.import', {stream: async () => stream, lent: lease, settings: given}, {...who, signal}),
     };
   };
   /** The program has ended here, and the main APP may still read what it left, or delete the session with its lease. */
@@ -240,6 +242,10 @@ export function createAgent({runtime, self, config, provider, startBackend, keyM
     list: page => link.call('account.session.list', {...page, callers: null}),
     remove: session => link.call('account.session.delete', {session, callers: null}),
     interrupt: session => link.call('account.session.interrupt', {session, callers: null}),
+    async take({stream, lease, settings: given}, signal) {
+      const {userLease: windowLease, ...body} = await forMain('session.import', {lease, settings: given}, {call});
+      return remoteStreams('session.import', {...body, windowLease}, {signal}, {stdin: stream});
+    },
     async open({session, cwd, userLease, windowLease, settings: given}) {
       // The program of the main APP writes its errors to the terminal; these reach the form.
       if (session !== undefined) {
@@ -266,7 +272,9 @@ export function createAgent({runtime, self, config, provider, startBackend, keyM
       };
       const visit = await createVisit({runtime, self, call, title: provider.title, cwd: () => settings().defaults.cwd, passes: () => mode() === 'lease',
         account: {list: async x => now().list(x), remove: async x => now().remove(x), open: async x => now().open(x)}, ...(findFolder ? {find: findFolder} : {})});
-      return {...createCenter({runtime, self, call, title: provider.title, connect: open, lent: visit.lends, agent: central}), ...visit,
+      const center = createCenter({runtime, self, call, title: provider.title, connect: open, lent: visit.lends, agent: central});
+      const sources = createSources({self, lent: call.lent ?? null, connect: open, nodes: center.nodes, status, place: visit.place, take: async (...x) => now().take(...x), callStreams, ...(answerMs ? {waitMs: answerMs} : {})});
+      return {...center, ...sources, ...visit,
         interrupt: async ({session}) => { await now().interrupt(session); return {}; },
         open: what => what.signIn ? signInWindow(what.login) : visit.open(what)};
     }

@@ -47,7 +47,11 @@ export async function createVisit({runtime, self, call, title, cwd: usual, passe
     if (await find(lease, [cwd]) !== cwd) throw badFolder('The lease does not open this folder, or it does not exist');
   };
 
+  /** The lease of the window for a new session in this folder. */
+  const place = async cwd => { const works = await windowLease(); await enter(works, cwd); return works; };
+
   return {
+    place,
     form: {title, self, lent: await lends()},
     lends,
     async list(page) {
@@ -75,9 +79,7 @@ export async function createVisit({runtime, self, call, title, cwd: usual, passe
     async open({session, lease, cwd, instructions}) {
       if (session !== undefined) {
         if (cwd === undefined) return account.open({session});
-        const works = await windowLease();
-        await enter(works, cwd);
-        return account.open({session, cwd, windowLease: works});
+        return account.open({session, cwd, windowLease: await place(cwd)});
       }
       if (lent && lease) throw new MethodError('invalid_input', 'A new session works with what the call lends', {path: '/lease'});
       if (!lent && !lease) throw new MethodError('lease_required', 'Choose a lease for the new session', {path: '/lease'});

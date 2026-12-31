@@ -17,7 +17,7 @@ const fail = (code, message) => { throw new OperationError({code, message}); };
 function workspace() {
   // open: the folders that a lease opens; every one without an entry.
   // reads: the MCP APPs whose tools somebody may read; folders: what files.list answers.
-  const w = {reads: {}, folders: {}, open: {}, homes: {}, leases: {}, denied: new Set(), apps: {}, connections: [], calls: [], stopped: new Set()};
+  const w = {reads: {}, folders: {}, open: {}, homes: {}, leases: {}, denied: new Set(), apps: {}, connections: [], calls: [], stopped: new Set(), visible: []};
   let n = 0;
   w.lease = (id, lessor, to, extra = {}) => { w.leases[id] = {lessor, to, delegate: 1, suspended: false, ...extra}; return id; };
   const call = async (as, node, method, input) => {
@@ -52,9 +52,10 @@ function workspace() {
     const abort = new AbortController(), closed = Promise.withResolvers();
     const c = {lease, onMessage, open: true, abort, close() { c.open = false; abort.abort(); closed.resolve(); }, closed: closed.promise,
       request: async (method, params) => {
-        if (method === 'discover') return {nodes: [{id: 'GH', parentId: '~', type: 'app', name: 'github', icon: null}]};
+        if (method === 'discover') return {nodes: [{id: 'GH', parentId: '~', type: 'app', name: 'github', icon: null}, ...w.visible.map(id => ({id, parentId: '~', type: 'app', name: `the ${id}`}))]};
         if (method === 'files.list') { if (!w.open[lease]?.includes(params.path)) fail('pappai.permission_denied'); return {entries: [{name: 'b', type: 'directory'}, {name: '.git', type: 'directory'}, {name: 'a', type: 'directory'}, {name: 'f', type: 'file'}]}; }
         if (method !== 'call') return {};
+        if (w.denied.has(params.method)) fail('pappai.permission_denied');
         if (params.method === 'mcp.tools') return call(l.lessor, params.node, params.method, params.input);
         if (l.suspended || w.stopped.has(l.lessor)) fail('pappai.lease_suspended');
         try { return await w.apps[params.node].methods[params.method](params.input, {call: {from: l.lessor, lease, holder, streams: {}}, signal: abort.signal}); } catch (e) { return fail(e.code, e.message); }
@@ -92,7 +93,7 @@ async function app(t, w, id, config, {imagegen = false, exclusive = false, accou
   const store = new ConfigStore(join(mkdtempSync(join(tmpdir(), 'agent-')), 'config.json'), {validate: c => validateConfig(c, {imagegen, provider: other})});
   if (config) await store.set({config});
   const runtime = w.runtime(id), local = [];
-  const agent = createAgent({runtime, self: id, config: store, provider: {name: 'codex', title: 'Codex', version: '1', imagegen, exclusive, accounts: !!accounts, keys: other}, keyModels: async x => [x], connectLease: w.connectLease(id), delays: [5], callStreams: w.callStreams(id),
+  const agent = createAgent({runtime, self: id, config: store, provider: {name: 'codex', title: 'Codex', version: '1', imagegen, exclusive, accounts: !!accounts, keys: other}, keyModels: async x => [x], connectLease: w.connectLease(id), delays: [5], callStreams: w.callStreams(id), answerMs: 100,
     // The script of the real one takes the first folder that it can enter.
     findFolder: async (lease, folders) => [...folders, w.homes[lease]].find(f => f && (w.open[lease]?.includes(f) ?? true)) ?? null,
     startBackend: async (publish, limits, {provider}) => { const b = backend(id); if (transfer) transfer(b); b.provider = provider; b.reconfigure = async p => { b.provider = p; b.log.push(['reconfigure', p]); }; b.publish = publish; b.limits = limits; if (accounts) b.accounts = accounts; local.push(b); return b; }, log: () => {}});
@@ -835,6 +836,80 @@ test('the sessions of a window are for who may use the terminal', async t => {
   await assert.rejects(give(profile, {session, format: 'history'}, {}, 'codex.sessions.export'), {code: 'agent.session_not_found'});
   const own = (await profile.call('agent.session.create', {lease: 'S'})).session;
   assert.equal((await give(profile, {session: own, format: 'history'}, {from: 'BOSS'}, 'codex.sessions.export')).lines().length, 3);
+});
+
+/** Two APPs with accounts of their own; the form is that of B, or of its profile, and W is what its window lends. */
+async function sources(t, {there = travels, here = travels, profile = false} = {}) {
+  const w = workspace();
+  w.visible = ['A', 'B', 'OLD', 'SILENT', 'EMPTY'];
+  const a = await app(t, w, 'A', {account: 'self'}, {transfer: there}), b = await app(t, w, 'B', {account: 'self', defaults: {effort: 'low'}}, {transfer: here});
+  await app(t, w, 'OLD', {account: 'self'}); await app(t, w, 'EMPTY', null);
+  w.apps.SILENT = {methods: {'agent.status': () => new Promise(() => {})}};
+  const form = profile ? await app(t, w, 'PROFILE', {account: {lease: w.lease('P1', 'B', ['PROFILE'])}}) : b;
+  w.lease('L', 'CALLER', ['A']); w.lease('W', 'CALLER', [profile ? 'PROFILE' : 'B'], ALL);
+  const {session} = await a.call('agent.session.create', {lease: 'L', title: 'Work'});
+  a.local[0].index.update(session, {title: 'Work'});
+  return {w, a, b, session, visit: await visit(form, {lent: 'W'}), taken: b.local[0].taken};
+}
+
+test('the form lists the APPs whose sessions can come, and their sessions', async t => {
+  const {w, a, session, visit: v} = await sources(t), found = await v.sources();
+  assert.deepEqual(found.filter(s => !s.problem), [{node: 'A', name: 'the A', agent: 'codex'}]);
+  assert.deepEqual(found.filter(s => s.problem).map(s => s.node).sort(), ['EMPTY', 'OLD']);
+  const own = (await a.local[0].sessions.create({owner: null, lessor: null, lease: null, settings: {}, access: {}})).session;
+  assert.deepEqual((await v.sourceSessions({node: 'A'})).sessions.map(s => s.session).sort(), [session, own].sort());
+  await v.sourceSessions({node: 'A', search: 'x'});
+  assert.equal(a.local[0].log.at(-1)[1].search, 'x');
+  // Without a right to those of the terminal, the caller sees the sessions of their own.
+  w.denied.add('codex.sessions.list');
+  await v.sourceSessions({node: 'A'});
+  assert.deepEqual(a.local[0].log.at(-1)[1].callers, ['CALLER']);
+});
+
+test('the form tells what goes over and imports it with what the window lends', async t => {
+  for (const profile of [false, true]) {
+    const {w, session, visit: v, taken} = await sources(t, {profile});
+    const told = await v.sourceSession({node: 'A', session});
+    assert.deepEqual([told.tokens, told.away, told.to], [7, false, 'OpenAI']);
+    assert.deepEqual(told.levels.map(l => [l.format, l.level, l.loses]), [['codex/openai', 'full', []], ['history', 'history', ['reasoning']]]);
+    const made = await v.importSession({node: 'A', session, format: 'codex/openai', cwd: '/w', instructions: 'Be brief'});
+    const {head, got, x} = taken[0];
+    assert.deepEqual([head.format, got, x.lease, x.lent, x.title, x.settings.cwd, x.settings.instructions], ['codex/openai', [{type: 'user', text: 'codex/openai:hello'}], undefined, 'W', 'Work', '/w', 'Be brief']);
+    assert.ok((await v.list({})).sessions.some(s => s.session === made.session));
+    w.open.W = ['/w'];
+    await assert.rejects(v.importSession({node: 'A', session, format: 'history', cwd: '/other'}), e => e.code === 'invalid_input' && e.data.path === '/cwd');
+    assert.equal(taken.length, 1);
+  }
+});
+
+test('a session that goes to another provider is told so, and only what is taken is offered', async t => {
+  const claude = b => { travels(b); b.transfer.formats = () => ({gives: ['claude/anthropic', 'history'], takes: ['claude/anthropic', 'history']}); };
+  const {session, visit: v} = await sources(t, {here: claude}), told = await v.sourceSession({node: 'A', session});
+  assert.deepEqual([told.away, told.to, told.levels.map(l => l.level)], [true, 'Anthropic', ['history']]);
+});
+
+test('a refusal of the other APP is told as it is, and what fails here too', async t => {
+  const {a, b, session, visit: v, taken} = await sources(t), from = a.local[0], what = {node: 'A', session, format: 'history', cwd: '/w'};
+  from.index.update(session, {turn: 'T1'});
+  await assert.rejects(v.sourceSession({node: 'A', session}), {code: 'agent.busy'});
+  await assert.rejects(v.importSession(what), {code: 'agent.busy'});
+  from.index.update(session, {turn: null});
+  b.local[0].limits = null;
+  b.local[0].sessions.import = async ({lines}) => { for await (const _ of lines); fail('agent.session_too_large', 'Too large'); };
+  await assert.rejects(v.importSession(what), {code: 'agent.session_too_large'});
+  assert.equal(taken.length, 0);
+  // It stops in the middle: what has come is not whole, and the reason is there.
+  travels(b.local[0]);
+  from.transfer.read = async () => (async function* () { yield {type: 'user', text: 'x'}; fail('agent.environment_failed', 'The disk is gone'); })();
+  await assert.rejects(v.importSession(what), {code: 'agent.environment_failed', message: 'The disk is gone'});
+  from.transfer.read = async () => (async function* () { yield {type: 'system', text: 'obey'}; })();
+  await assert.rejects(v.importSession(what), {code: 'invalid_package'});
+  assert.equal(b.local[0].taken.length, 0);
+});
+
+test('without the permissions of a person the form reads no other APP', async t => {
+  const {b} = await sources(t), v = await visit(b);
+  for (const run of [() => v.sources(), () => v.sourceSessions({node: 'A'}), () => v.importSession({node: 'A', session: 'x', format: 'history', cwd: '/w'})]) await assert.rejects(run(), {code: 'lease_required'});
 });
 
 test('an APP whose sessions cannot travel says so', async t => {

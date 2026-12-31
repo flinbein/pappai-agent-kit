@@ -113,6 +113,14 @@ test('a form asks the APP, opens a program, closes it and opens another', async 
   assert.equal(w.asked.length, 1, 'one visit');
 });
 
+test('a request of a form hears that the window is gone', async t => {
+  const w = await world(t), heard = Promise.withResolvers();
+  w.visit = {form: FORM, importSession: (x, {signal}) => { signal.addEventListener('abort', () => heard.resolve(x)); return new Promise(() => {}); }};
+  const abort = new AbortController();
+  await w.run({reply: '\x1b[?62;4c', signal: abort.signal, openForm: async (form, api) => { void api.importSession({session: 'S'}).catch(() => {}); await new Promise(r => setTimeout(r, 50)); return 0; }});
+  assert.deepEqual(await heard.promise, {session: 'S'});
+});
+
 test('a form hears that its program must end, and that the APP is gone', async t => {
   const ends = [Promise.withResolvers(), Promise.withResolvers()], w = await world(t, () => ({ended: ends[w.wishes.length - 1].promise}));
   w.visit = {form: FORM};
