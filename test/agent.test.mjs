@@ -713,3 +713,18 @@ test('the provider does not change while a key is being added', async t => {
   await Promise.all([adding, changing]);
   assert.deepEqual([order, a.store.get().config.provider.baseUrl], [['adding', 'added', 'refused'], OWN.baseUrl]);
 });
+
+test('a profile without its account signs in at another provider', async t => {
+  const w = workspace();
+  await app(t, w, 'MAIN', {account: 'self'});
+  w.lease('P1', 'MAIN', ['PROFILE']);
+  const p = await app(t, w, 'PROFILE', {account: {lease: 'P1'}}, {accounts: keyed(), other: true});
+  assert.equal((await p.call('agent.status')).account.mode, 'lease');
+  const {account: _, ...config} = p.store.get().config;
+  await p.call('agent.config.set', {config});
+  assert.deepEqual((await p.call('agent.status')).account, {mode: null, state: 'unconfigured'});
+  await p.call('agent.config.set', {config: {...config, provider: OWN}});
+  await p.call('codex.accounts.login', {key: 'k', model: 'm'});
+  const {account} = await p.call('agent.status');
+  assert.deepEqual([account.mode, account.state, account.service], ['self', 'ok', 'api.example.com']);
+});

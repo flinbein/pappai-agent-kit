@@ -584,3 +584,21 @@ test('the same address written otherwise keeps the provider as it is, and a shor
   await go(short, 'account'); await short.until(() => short.has('replace:a1'));
   assert.deepEqual([short.has('replace:a2'), short.has('again:a2')], [true, false]);
 });
+
+test('a profile leaves the account of the other APP and starts from nothing', async t => {
+  const w = await world(t, {size: BIG, state: {keys: true, config: {...CONFIG, account: {lease: 'L'}, limits: undefined}, account: {mode: 'lease', lease: 'L', state: 'ok', label: 'me@example.org'}}, answers: {
+    save: ({config}, w) => { w.state.config = config; w.state.account = {mode: null, state: 'unconfigured'}; w.state.version++; return {warnings: []}; }}});
+  await go(w, 'account');
+  await w.until(() => w.has('disconnect'));
+  assert.deepEqual(['signIn', 'key:add', 'provider'].map(w.has), [false, false, false]);
+  await w.press('disconnect'); await w.see(/sessions made so far stay with that APP/);
+  await w.key('tab'); await w.key('enter');
+  await w.until(() => w.has('provider'));
+  assert.deepEqual(['signIn', 'key:add', 'provider', 'disconnect'].map(w.has), [true, true, true, false]);
+  const [{config}] = w.of('save');
+  assert.deepEqual(['account' in config, config.mcp], [false, CONFIG.mcp]);
+});
+test('a profile whose main APP is gone can still leave it', async t => {
+  const w = await world(t, {size: BIG, state: {config: {...CONFIG, account: {lease: 'L'}, limits: undefined}, account: {mode: 'lease', lease: 'L', state: 'lease_closed'}}});
+  await go(w, 'account'); await w.until(() => w.has('disconnect'));
+});

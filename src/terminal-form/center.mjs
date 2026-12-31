@@ -131,12 +131,14 @@ export function createCenterPages({form, api, run, clean, shell: getShell, onSta
     } else {
       const row = ui.row(page, {marginBottom: 1});
       const custom = !!state.config.provider;
-      if (state.keys && !signedIn()) {
+      // Every way to sign in begins without an account: a profile leaves that of the other APP first.
+      if (a.mode === 'lease') ui.button(row, {key: 'disconnect', label: 'Disconnect', onPress: disconnect});
+      else if (state.keys && !signedIn()) {
         if (!state.logins?.accounts.length) ui.button(row, {key: 'key:add', label: custom ? 'Add a key' : 'Use an API key', kind: custom ? 'primary' : 'normal', onPress: () => openKey({})});
-        if (a.mode !== 'lease' && !state.logins?.accounts.length) ui.button(row, {key: 'provider', label: 'Use another provider', onPress: () => openKey({address: state.config.provider?.baseUrl ?? ''})});
+        if (!state.logins?.accounts.length) ui.button(row, {key: 'provider', label: 'Use another provider', onPress: () => openKey({address: state.config.provider?.baseUrl ?? ''})});
       }
       if (state.keys && custom && a.mode !== 'lease' && !state.logins?.accounts.length) ui.button(row, {key: 'openai', label: 'Back to OpenAI', onPress: async () => { if (await act('Saving…', () => saveProvider(null))) show('account', 'signIn'); }});
-      if (custom) { /* it knows no other sign-in */ } else if (!signedIn()) ui.button(row, {key: 'signIn', label: a.mode === 'lease' ? 'Sign in here instead' : 'Sign in', kind: a.mode === 'lease' ? 'normal' : 'primary', onPress: signInHere});
+      if (custom || a.mode === 'lease') { /* there is no such sign-in */ } else if (!signedIn()) ui.button(row, {key: 'signIn', label: 'Sign in', kind: 'primary', onPress: signInHere});
       else if (!state.logins) ui.button(row, {key: 'signOut', label: 'Sign out', kind: 'danger', onPress: signOut});
     }
     if (own() && state.logins && (signedIn() || state.logins.accounts.length)) loginsPage(ui, page);
@@ -200,6 +202,11 @@ export function createCenterPages({form, api, run, clean, shell: getShell, onSta
   }
   const saveProvider = (provider, baseVersion = state.version) => { const {provider: _, ...config} = state.config; return api.save({config: {...config, ...(provider ? {provider} : {})}, baseVersion}); };
   const plainAddress = text => { try { return new URL(text).href.replace(/\/+$/, ''); } catch { return text; } };
+  async function disconnect() {
+    if (await shell().ask(`Stop using the account of the other APP? The sessions made so far stay with that APP and are seen here again when you use its account again. Until then this APP cannot work, unless you sign in here.`, [{label: 'Keep it', value: false}, {label: 'Disconnect', value: true, kind: 'danger'}]) !== true) return;
+    const {account: _, ...config} = state.config;
+    if (await act('Disconnecting…', () => api.save({config, baseVersion: state.version}))) show('account', 'signIn');
+  }
   async function finishKey() {
     const f = keyForm, provider = f.address !== undefined ? {baseUrl: f.address.trim()} : null;
     const done = await act('Saving…', async () => {
