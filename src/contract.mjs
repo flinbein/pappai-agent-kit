@@ -130,11 +130,11 @@ export function agentFeatures({title, handler = 'main', imagegen = false, provid
       [...(schema.required ?? []).map(n => n === 'lease' ? 'userLease' : n), ...(asks ? ['callers'] : [])]);
   });
   const LEND = 'The files, rights and processes of the agent while this window is open. Without it only sessions with a lease of their own can run.';
+  const windowLease = describe(string, 'The lease of the window, for a session without a lease of its own.');
   const tty = {handler: terminal?.handler, streams: {terminal: 'required'}, timeoutMs: null};
   const onTerminal = !terminal ? {} : {
     [terminal.name]: {...method([`Open ${title} in a terminal: the sessions, the account, the connections and the settings.`, {}, []]), ...tty, lease: LEND},
-    'account.terminal': {...twin(['Open the terminal program of a profile.', {session, lease, settings, strict, cwd: settingFields.cwd,
-      windowLease: describe(string, 'The lease of the window, for a session without a lease of its own.')}, [], {}, 'start']), ...tty},
+    'account.terminal': {...twin(['Open the terminal program of a profile.', {session, lease, settings, strict, cwd: settingFields.cwd, windowLease}, [], {}, 'start']), ...tty},
   };
   const own = terminal?.name.split('.')[0], ALL = 'They show the sessions of everybody, so give them only to those who may use the terminal.';
   const everySession = !terminal ? {} : {
@@ -163,6 +163,9 @@ export function agentFeatures({title, handler = 'main', imagegen = false, provid
     features[`agent.session.${name}`] = method(entry);
     features[`account.session.${name}`] = twin(entry, name !== 'create' && name !== 'import');
   }
+  // Either `userLease` or `windowLease`.
+  const [about, properties, , ...more] = SESSION.import;
+  features['account.session.import'] = twin([about, {...properties, windowLease}, [], ...more]);
   for (const [name, entry] of Object.entries(EVENTS)) for (const space of ['agent', 'account']) features[`${space}.${name}`] = event(entry);
   return features;
 }

@@ -90,7 +90,10 @@ test('a session travels on the streams of a call', () => {
   // What it gives away is more than what people read of a session.
   assert.equal(all['agent.session.export'].readOnly, undefined);
   assert.deepEqual(input('agent.session.import').required, ['lease']);
-  assert.deepEqual(input('account.session.import').required, ['userLease']);
+  // The form of a profile imports with what its window lends.
+  assert.equal(input('account.session.import').required, undefined);
+  assert.ok(['userLease', 'windowLease'].every(n => n in input('account.session.import').properties));
+  assert.ok(!('windowLease' in input('agent.session.import').properties) && !('windowLease' in input('account.session.create').properties));
   assert.ok(!('callers' in input('account.session.import').properties));
   assert.deepEqual(input('account.session.export').required, ['session', 'callers']);
   assert.ok(all['codex.sessions.list'].readOnly);

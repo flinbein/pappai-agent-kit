@@ -311,7 +311,7 @@ export function createAgent({runtime, self, config, provider, startBackend, keyM
       const {head, lines} = await readPackage(await stream(), {limit: limits().maxSessionSize});
       try {
         if (!transfer.formats().takes.includes(head.format)) throw noFormat(head.format, transfer.formats().takes);
-        return {...await sessions.import({owner, lessor, lease, title: what.title ?? head.title, settings: sessionSettings(defaults, what.settings), access, strict, head, lines, signal}), format: head.format};
+        return {...await sessions.import({owner, lessor, lease, ...(lent ? {lent} : {}), title: what.title ?? head.title, settings: sessionSettings(defaults, what.settings), access, strict, head, lines, signal}), format: head.format};
       } finally { await lines.return(); }
     }
     if (name === 'session.list') return reads.list({...rest, callers, ...(direct ? {} : {owner})});
@@ -356,13 +356,14 @@ export function createAgent({runtime, self, config, provider, startBackend, keyM
     }
     return TEXT_OUT.has(name) ? answerText(result.output, ctx) : name === 'session.export' ? deliver(result, ctx) : result;
   };
-  const account = name => async ({userLease, mcpLease: given, mcp = [], pappai = false, imagegen = false, strict = false, callers, ...input}, ctx) => {
-    const user = await checkProfile(ctx, {userLease, mcpLease: given});
+  const account = name => async ({userLease, windowLease, mcpLease: given, mcp = [], pappai = false, imagegen = false, strict = false, callers, ...input}, ctx) => {
+    if (name === 'session.import' && (userLease === undefined) === (windowLease === undefined)) throw new MethodError('invalid_input', 'Give `userLease` or `windowLease`', {path: '/userLease'});
+    const user = await checkProfile(ctx, {userLease: userLease ?? windowLease, mcpLease: given});
     // Without the lease the connections would be opened with the rights of this APP.
     if (mcp.length && !given) throw new MethodError('permission_denied', 'The connections in `mcp` need `mcpLease`');
     const text = TEXT_IN.has(name) ? await readInput(input, ctx) : undefined;
     if (name === 'session.export') needsStdout(input, ctx);
-    const result = await serve(name, {...input, ...(name === 'session.import' ? {stream: ctx.stdin} : {}), ...(name === 'session.list' && callers === null ? {leases: true} : {}), ...(userLease !== undefined ? {lease: userLease} : {}), ...(text !== undefined ? {input: text} : {})},
+    const result = await serve(name, {...input, ...(name === 'session.import' ? {stream: ctx.stdin} : {}), ...(name === 'session.list' && callers === null ? {leases: true} : {}), ...(userLease !== undefined ? {lease: userLease} : {}), ...(windowLease !== undefined ? {lent: windowLease} : {}), ...(text !== undefined ? {input: text} : {})},
       {owner: ctx.call.lease, lessor: user?.lessor, callers: callers ?? undefined, access: {mcpLease: given ?? null, mcp, pappai, ...draws(imagegen)}, strict, defaults: NEUTRAL, signal: ctx.signal});
     return name === 'session.export' ? deliver(result, ctx) : result;
   };

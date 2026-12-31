@@ -811,6 +811,19 @@ test('a session goes through a profile unchanged, with its lease and settings', 
   assert.ok((await main.call('agent.session.list')).sessions.includes(made.session));
 });
 
+test('a profile imports with its own lease or with that of a window', async t => {
+  const {w, main, backend: b} = await pair(t, {}, {transfer: travels}), through = {from: 'PROFILE', lease: 'P1', holder: 'PROFILE'};
+  const text = [{v: 1, format: 'history', agent: 'other', title: 'T', turns: 1}, {type: 'user', text: 'x'}, {end: true}].map(l => JSON.stringify(l) + '\n').join('');
+  const take = input => main.call('account.session.import', input, {streams: {stdin: true}, ...through}, {stdin: async () => Readable.from([Buffer.from(text)])});
+  w.lease('W', 'CALLER', ['PROFILE', 'MAIN'], {exec: true});
+  await take({windowLease: 'W'});
+  const {x} = b.taken[0];
+  assert.deepEqual([x.owner, x.lease, x.lent], ['P1', undefined, 'W']);
+  await assert.rejects(take({}), {code: 'invalid_input'});
+  await assert.rejects(take({userLease: 'S', windowLease: 'W'}), {code: 'invalid_input'});
+  assert.equal(b.taken.length, 1);
+});
+
 test('the sessions of a window are for who may use the terminal', async t => {
   const {w, main, profile, backend: b} = await pair(t, {}, {transfer: travels});
   w.lease('W', 'CALLER', ['MAIN'], {exec: true});
