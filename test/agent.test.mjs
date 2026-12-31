@@ -61,6 +61,11 @@ function workspace() {
     w.connections.push(c);
     return c;
   };
+  /** The program `pappai` that a profile starts for a call with streams. */
+  w.callStreams = holder => async (lease, node, method, input, {stdin, stdout, signal}) => {
+    const l = w.leases[lease];
+    try { return await w.apps[node].methods[method](JSON.parse(JSON.stringify(input)), {call: {from: l.lessor, lease, holder, streams: {stdin: !!stdin, stdout: !!stdout}}, signal, stdin: async () => stdin, stdout: async () => stdout}); } catch (e) { return fail(e.code, e.message); }
+  };
   return w;
 }
 
@@ -82,14 +87,14 @@ function backend(name) {
   return b;
 }
 
-async function app(t, w, id, config, {imagegen = false, exclusive = false, accounts, other = false} = {}) {
+async function app(t, w, id, config, {imagegen = false, exclusive = false, accounts, other = false, transfer = null} = {}) {
   const store = new ConfigStore(join(mkdtempSync(join(tmpdir(), 'agent-')), 'config.json'), {validate: c => validateConfig(c, {imagegen, provider: other})});
   if (config) await store.set({config});
   const runtime = w.runtime(id), local = [];
-  const agent = createAgent({runtime, self: id, config: store, provider: {name: 'codex', title: 'Codex', version: '1', imagegen, exclusive, accounts: !!accounts, keys: other}, keyModels: async x => [x], connectLease: w.connectLease(id), delays: [5],
+  const agent = createAgent({runtime, self: id, config: store, provider: {name: 'codex', title: 'Codex', version: '1', imagegen, exclusive, accounts: !!accounts, keys: other}, keyModels: async x => [x], connectLease: w.connectLease(id), delays: [5], callStreams: w.callStreams(id),
     // The script of the real one takes the first folder that it can enter.
     findFolder: async (lease, folders) => [...folders, w.homes[lease]].find(f => f && (w.open[lease]?.includes(f) ?? true)) ?? null,
-    startBackend: async (publish, limits, {provider}) => { const b = backend(id); b.provider = provider; b.reconfigure = async p => { b.provider = p; b.log.push(['reconfigure', p]); }; b.publish = publish; b.limits = limits; if (accounts) b.accounts = accounts; local.push(b); return b; }, log: () => {}});
+    startBackend: async (publish, limits, {provider}) => { const b = backend(id); if (transfer) transfer(b); b.provider = provider; b.reconfigure = async p => { b.provider = p; b.log.push(['reconfigure', p]); }; b.publish = publish; b.limits = limits; if (accounts) b.accounts = accounts; local.push(b); return b; }, log: () => {}});
   t.after(() => agent.stop());
   w.apps[id] = agent;
   await agent.start();
@@ -727,4 +732,102 @@ test('a profile without its account signs in at another provider', async t => {
   await p.call('codex.accounts.login', {key: 'k', model: 'm'});
   const {account} = await p.call('agent.status');
   assert.deepEqual([account.mode, account.state, account.service], ['self', 'ok', 'api.example.com']);
+});
+
+// ---- Sessions on their way to another APP
+
+/** A backend that gives its sessions as `codex/openai` or as a history, and keeps what it takes. */
+const travels = b => {
+  b.texts = {}; b.taken = [];
+  b.transfer = {
+    formats: () => ({gives: ['codex/openai', 'history'], takes: ['codex/openai', 'history']}),
+    describe: async () => ({formats: [{format: 'codex/openai', bytes: 5, messages: 1, actions: 0, loses: []}, {format: 'history', bytes: 3, messages: 1, actions: 0, loses: ['reasoning']}], turns: 1, tokens: 7}),
+    read: async (row, format) => { b.duringRead?.(row); return (async function* () { for (const text of b.texts[row.session] ?? ['hello']) yield {type: 'user', text: `${format}:${text}`}; })(); },
+  };
+  b.sessions.import = async ({head, lines, signal: _, ...x}) => { const got = []; for await (const l of lines) got.push(l); b.taken.push({head, got, x}); return b.sessions.create(x); };
+};
+const sink = () => { const parts = [], stream = new Writable({write(d, _, next) { parts.push(d); next(); }}); return {stream, text: () => Buffer.concat(parts).toString(), lines: () => Buffer.concat(parts).toString().trim().split('\n').map(l => JSON.parse(l))}; };
+const give = async (a, input, call = {}, method = 'agent.session.export') => { const out = sink(); await a.call(method, input, {streams: {stdout: true}, ...call}, {stdout: async () => out.stream}); return out; };
+const take = (a, input, text, call = {}) => a.call('agent.session.import', input, {streams: {stdin: true}, ...call}, {stdin: async () => Readable.from([Buffer.from(text)])});
+
+test('a session is described, exported and imported with a lease of the caller', async t => {
+  const w = workspace(), a = await app(t, w, 'MAIN', {account: 'self', defaults: {model: 'm'}}, {transfer: travels});
+  w.lease('L', 'CALLER', ['MAIN']); w.lease('L2', 'CALLER', ['MAIN']); w.lease('OTHERS', 'SOMEBODY', ['MAIN']);
+  assert.deepEqual((await a.call('agent.status')).transfer, {gives: ['codex/openai', 'history'], takes: ['codex/openai', 'history']});
+  const {session} = await a.call('agent.session.create', {lease: 'L'}), b = a.local[0];
+  assert.deepEqual((await a.call('agent.session.export', {session})).formats.map(f => f.format), ['codex/openai', 'history']);
+  await assert.rejects(a.call('agent.session.export', {session, format: 'history'}), {code: 'invalid_input'});
+  await assert.rejects(give(a, {session, format: 'claude/anthropic'}), {code: 'format_not_supported'});
+  await assert.rejects(give(a, {session, format: 'history'}, {from: 'SOMEBODY'}), {code: 'agent.session_not_found'});
+  const out = await give(a, {session, format: 'history'});
+  assert.deepEqual(out.lines(), [{v: 1, format: 'history', agent: 'codex', title: null, turns: 1}, {type: 'user', text: 'history:hello'}, {end: true}]);
+  // Nothing in it tells with what the session worked.
+  for (const word of ['L', 'CALLER', session]) assert.ok(!out.text().includes(`"${word}"`), word);
+
+  await assert.rejects(take(a, {lease: 'OTHERS'}, out.text()), {code: 'permission_denied'});
+  assert.equal(b.taken.length, 0);
+  const made = await take(a, {lease: 'L2', title: 'Copy', settings: {effort: 'low'}}, out.text());
+  assert.equal(made.format, 'history');
+  assert.notEqual(made.session, session);
+  const [{head, got, x}] = b.taken;
+  assert.deepEqual([head.format, got, x.owner, x.lessor, x.lease, x.title, x.settings.model, x.settings.effort], ['history', [{type: 'user', text: 'history:hello'}], null, 'CALLER', 'L2', 'Copy', 'm', 'low']);
+  await assert.rejects(take(a, {lease: 'L2'}, out.text().replace('"history"', '"claude/anthropic"')), {code: 'format_not_supported'});
+  await assert.rejects(take(a, {lease: 'L2'}, 'x'), {code: 'invalid_package'});
+  assert.equal(b.taken.length, 1);
+});
+
+test('a session is exported only at rest, and also while its lease is suspended', async t => {
+  const w = workspace(), a = await app(t, w, 'MAIN', {account: 'self'}, {transfer: travels, exclusive: true});
+  w.lease('L', 'CALLER', ['MAIN']);
+  const {session} = await a.call('agent.session.create', {lease: 'L'}), b = a.local[0], input = {session, format: 'history'};
+  b.index.update(session, {turn: 'T1'});
+  await assert.rejects(give(a, input), {code: 'agent.busy'});
+  b.index.update(session, {turn: null});
+  // A turn that begins while the export looks at the session.
+  b.duringRead = () => b.index.update(session, {turn: 'T2'});
+  await assert.rejects(give(a, input), {code: 'agent.busy'});
+  b.duringRead = null; b.index.update(session, {turn: null});
+  const {get} = b.reads;
+  b.reads.get = row => ({...get(row), window: true});
+  await assert.rejects(give(a, input), {code: 'agent.session_in_use'});
+  b.reads.get = get;
+  w.leases.L.suspended = true;
+  assert.equal((await give(a, input)).lines().length, 3);
+});
+
+test('a session goes through a profile unchanged, with its lease and settings', async t => {
+  const {w, main, profile, backend: b} = await pair(t, {mcp: [{node: 'GH'}], defaults: {effort: 'low'}}, {transfer: travels});
+  assert.deepEqual((await profile.call('agent.status')).transfer, {gives: ['codex/openai', 'history'], takes: ['codex/openai', 'history']});
+  assert.equal((await profile.call('agent.status')).account.transfer, undefined);
+  const {session} = await profile.call('agent.session.create', {lease: 'S'});
+  b.texts[session] = Array.from({length: 5}, () => 'я'.repeat(2 ** 19));
+  assert.equal((await profile.call('agent.session.export', {session})).tokens, 7);
+  const text = (await give(profile, {session, format: 'codex/openai'})).text();
+  assert.ok(Buffer.byteLength(text) > 5 * 2 ** 20);
+  await assert.rejects(give(profile, {session, format: 'history'}, {from: 'SOMEBODY'}), {code: 'agent.session_not_found'});
+  const made = await take(profile, {lease: 'S', title: 'Copy'}, text), {got, x} = b.taken[0];
+  assert.deepEqual([made.format, got.length, got[4].text.length, x.owner, x.lessor, x.lease, x.settings.effort, x.access.mcp[0].node], ['codex/openai', 5, 2 ** 19 + 13, 'P1', 'CALLER', 'S', 'low', 'GH']);
+  assert.ok((await main.call('agent.session.list')).sessions.includes(made.session));
+});
+
+test('the sessions of a window are for who may use the terminal', async t => {
+  const {w, main, profile, backend: b} = await pair(t, {}, {transfer: travels});
+  w.lease('W', 'CALLER', ['MAIN'], {exec: true});
+  const {session} = await b.sessions.create({owner: null, lessor: 'CALLER', lease: null, settings: {}, access: {}});
+  await assert.rejects(give(main, {session, format: 'history'}), {code: 'agent.session_not_found'});
+  assert.deepEqual((await main.call('codex.sessions.list', {limit: 5}, {from: 'BOSS'})).sessions, [{session, lease: null, cwd: null}]);
+  assert.equal((await give(main, {session, format: 'history'}, {from: 'BOSS'}, 'codex.sessions.export')).lines().length, 3);
+  assert.deepEqual((await profile.call('codex.sessions.list')).sessions, []);
+  await assert.rejects(give(profile, {session, format: 'history'}, {}, 'codex.sessions.export'), {code: 'agent.session_not_found'});
+  const own = (await profile.call('agent.session.create', {lease: 'S'})).session;
+  assert.equal((await give(profile, {session: own, format: 'history'}, {from: 'BOSS'}, 'codex.sessions.export')).lines().length, 3);
+});
+
+test('an APP whose sessions cannot travel says so', async t => {
+  const w = workspace(), a = await app(t, w, 'MAIN', {account: 'self'});
+  w.lease('L', 'CALLER', ['MAIN']);
+  const {session} = await a.call('agent.session.create', {lease: 'L'});
+  assert.equal('transfer' in await a.call('agent.status'), false);
+  await assert.rejects(a.call('agent.session.export', {session}), {code: 'not_supported'});
+  await assert.rejects(take(a, {lease: 'L'}, 'x'), {code: 'not_supported'});
 });

@@ -49,6 +49,10 @@ const SESSION = {
   fork: ['Copy a session with its lease, up to a turn or whole.', {session, turn: string, title: string, settings}, ['session'], {}, 'start'],
   compact: ['Replace the history that the model sees by a summary, in a turn of its own. What people read of the history stays, and the size of the session does not shrink.', {session}, ['session'], {}, 'start'],
   handoff: ['Write a summary that a new session can start from.', {session}, ['session'], {streams: STREAM_OUT, timeoutMs: null}, 'start'],
+  export: ['Tell in which formats a session can go to another APP and what each loses; with `format`, write it to stdout. It holds what the agent has read and what its tools answered, and neither the lease nor the instructions.',
+    {session, format: describe(string, 'One of `formats`. Without it nothing is written.')}, ['session'], {streams: STREAM_OUT, timeoutMs: null}],
+  import: ['Create a session that goes on with an exported one. `transfer.takes` in `agent.status` lists the formats. The session is new: it has a lease, settings and instructions of its own.',
+    {lease, title: string, settings, strict}, ['lease'], {streams: {stdin: 'required'}, timeoutMs: null}, 'start'],
   delete: ['Delete a session with its history.', {session}, ['session'], {}],
 };
 const EXECUTE = ['Run one task in a session of its own that is deleted afterwards.', {input, lease: describe(string, 'As in `agent.session.create`; without it the agent has no files, network or rights.'), settings,
@@ -132,6 +136,12 @@ export function agentFeatures({title, handler = 'main', imagegen = false, provid
     'account.terminal': {...twin(['Open the terminal program of a profile.', {session, lease, settings, strict, cwd: settingFields.cwd,
       windowLease: describe(string, 'The lease of the window, for a session without a lease of its own.')}, [], {}, 'start']), ...tty},
   };
+  const own = terminal?.name.split('.')[0], ALL = 'They show the sessions of everybody, so give them only to those who may use the terminal.';
+  const everySession = !terminal ? {} : {
+    [`${own}.sessions`]: {type: 'document', description: 'Every session of this APP, as the terminal shows them.', doc: `Sessions that were made in \`${terminal.name}\` belong to nobody, so \`agent.session.*\` does not see them. ${ALL}`},
+    [`${own}.sessions.list`]: method(['List every session of this APP, also those of its terminal.', SESSION.list[1], [], {readOnly: true}]),
+    [`${own}.sessions.export`]: method(['As `agent.session.export`, for every session of this APP.', ...SESSION.export.slice(1)]),
+  };
   const event = ([description, properties]) => ({type: 'event', description, schema: {data: open(properties)}});
   const features = {
     agent: {type: 'document', description: `How to use ${title} sessions, and the permissions they need.`, doc: doc(title, terminal)},
@@ -142,7 +152,7 @@ export function agentFeatures({title, handler = 'main', imagegen = false, provid
     'agent.execute': method(EXECUTE),
     'agent.session': {type: 'document', description: 'Sessions: create them, send messages, read the history.', doc: `How to begin is in the document \`agent\`.`},
     'agent.status.changed': event(['The account, the configuration or an MCP connection changed.', {status: open()}]),
-    ...onTerminal,
+    ...onTerminal, ...everySession,
     account: {type: 'document', description: 'For profiles only: the account of this APP, used through a lease.', doc: 'Profiles call these methods through the lease that the owner of this APP gave them. Everybody else uses `agent.*`.'},
     'account.status': method(['Read the state of the account.', {}, [], {readOnly: true}]),
     'account.models': method(['List the models of the account.', {}, [], {readOnly: true}]),
@@ -151,7 +161,7 @@ export function agentFeatures({title, handler = 'main', imagegen = false, provid
   };
   for (const [name, entry] of Object.entries(SESSION)) {
     features[`agent.session.${name}`] = method(entry);
-    features[`account.session.${name}`] = twin(entry, name !== 'create');
+    features[`account.session.${name}`] = twin(entry, name !== 'create' && name !== 'import');
   }
   for (const [name, entry] of Object.entries(EVENTS)) for (const space of ['agent', 'account']) features[`${space}.${name}`] = event(entry);
   return features;

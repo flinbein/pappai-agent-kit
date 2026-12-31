@@ -82,3 +82,18 @@ test('only an APP that can work with another provider has a field for it', () =>
   const field = options => agentFeatures({title: 'Codex', ...options})['agent.config.set'].schema.input.properties.config.properties.provider;
   assert.deepEqual([field({}), field({provider: true}).required], [undefined, ['baseUrl']]);
 });
+
+test('a session travels on the streams of a call', () => {
+  const all = agentFeatures({title: 'Codex', terminal: {name: 'codex.terminal', handler: 'terminal'}}), input = n => all[n].schema.input;
+  assert.deepEqual(all['agent.session.export'].streams, {stdout: 'optional'});
+  assert.deepEqual(all['agent.session.import'].streams, {stdin: 'required'});
+  // What it gives away is more than what people read of a session.
+  assert.equal(all['agent.session.export'].readOnly, undefined);
+  assert.deepEqual(input('agent.session.import').required, ['lease']);
+  assert.deepEqual(input('account.session.import').required, ['userLease']);
+  assert.ok(!('callers' in input('account.session.import').properties));
+  assert.deepEqual(input('account.session.export').required, ['session', 'callers']);
+  assert.ok(all['codex.sessions.list'].readOnly);
+  assert.deepEqual(Object.keys(input('codex.sessions.export').properties), ['session', 'format']);
+  assert.equal(features['codex.sessions.list'], undefined);
+});

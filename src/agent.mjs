@@ -7,11 +7,12 @@ import { parseSize, sessionSettings } from './config.mjs';
 import { callersOf, checkLease } from './lease.mjs';
 import { MethodError, createPeer } from './runtime.mjs';
 import { visible } from './sessions.mjs';
+import { callStreams as startCall, readPackage, writePackage } from './transfer.mjs';
 import { createVisit } from './visit.mjs';
 
 // The input travels in one line of the protocol, 16 MiB.
 const INPUT_LIMIT = 4 * 2 ** 20;
-const LOADS = new Set(['session.create', 'session.send', 'session.run', 'session.fork', 'session.compact', 'session.handoff', 'execute', 'terminal']);
+const LOADS = new Set(['session.create', 'session.send', 'session.run', 'session.fork', 'session.compact', 'session.handoff', 'session.import', 'execute', 'terminal']);
 // These may run for long: each gets a connection of its own, whose end cancels them.
 const RELEASE_MS = 15_000;
 const LONG = new Set(['session.send', 'session.run', 'session.compact', 'session.handoff', 'execute']);
@@ -58,11 +59,13 @@ async function answerText(output, {call, stdout}) {
  * @param {(publish: (of: {owner: string | null, lessor: string | null}, name: string, data: object) => void, limits: () => {maxSessionSize: number, maxActiveTurns: number, unboundDays: number}, more: {provider?: object}) => Promise<object>} options.startBackend
  *   provider: that of the configuration;
  *   gives {status(), index, reads: {list, get, history, turn}, sessions, openTerminal?({row, access, lent?, cwd?}), account?: {signIn, status(), start(), cancel(), logout()}, models?(), stop({finish})};
+ *   transfer?: {formats(): {gives, takes}, describe(row): Promise<{formats, turns, tokens?, window?}>, read(row, format): Promise<AsyncIterable<object>>}: how its sessions go to
+ *   other APPs, see transfer.mjs; read() gives the session as it is when it returns; sessions.import() takes what create() does and {head, lines};
  *   reconfigure?(provider): for an APP that can work with another provider;
  *   accounts?: Accounts of accounts.mjs, for an APP with several; `account` is the one in use;
  *   account.signIn: null, or {url, userCode, expiresAt} while a sign-in waits, or {error} after one that failed; finish: the turns end now, because this APP goes on without the account
  */
-export function createAgent({runtime, self, config, provider, startBackend, keyModels, connectLease: open = connectLease, findFolder, delays = [250, 1000, 5000, 15000], log = m => console.error(m)}) {
+export function createAgent({runtime, self, config, provider, startBackend, keyModels, connectLease: open = connectLease, findFolder, callStreams = startCall, delays = [250, 1000, 5000, 15000], log = m => console.error(m)}) {
   const mcpLease = new McpLease(runtime, self);
   let backend = null, link = null, stopped = false;
   const settings = () => config.get().config;
@@ -164,8 +167,9 @@ export function createAgent({runtime, self, config, provider, startBackend, keyM
       if (!to.includes(main)) await named({node: main, lease: true}, () => runtime.call(lease, '$.lease.holders.add', {node: main}));
       body.userLease = lease;
     }
-    if (name.startsWith('session.') && name !== 'session.create') body.callers = callersOf(ctx.call);
-    if (name === 'session.create' || name === 'execute' || name === 'terminal' && input.session === undefined) { body.settings = sessionSettings(defaults, given); body.strict = input.strict ?? strict; } else if (given !== undefined) body.settings = given;
+    const fresh = name === 'session.create' || name === 'session.import';
+    if (name.startsWith('session.') && !fresh) body.callers = callersOf(ctx.call);
+    if (fresh || name === 'execute' || name === 'terminal' && input.session === undefined) { body.settings = sessionSettings(defaults, given); body.strict = input.strict ?? strict; } else if (given !== undefined) body.settings = given;
     if (LOADS.has(name)) {
       const own = await named({node: main, lease: true}, () => mcpLease.ensure({main, mcp}));
       Object.assign(body, {mcp, pappai, ...draws(imagegen), ...(own ? {mcpLease: own} : {})});
@@ -175,6 +179,13 @@ export function createAgent({runtime, self, config, provider, startBackend, keyM
 
   /** agent.* of a profile: the same method of the account. */
   const remote = async (name, input, ctx, text) => link.call(`account.${name}`, await forMain(name, input, ctx, text), LONG.has(name) ? ctx.signal : undefined);
+  /** The same with the streams of the call. */
+  async function remoteStreams(name, body, {signal}, streams) {
+    try { return await callStreams(link.lease, link.main, `account.${name}`, body, {...streams, signal}); } catch (e) {
+      if (['closed', 'pappai.lease_suspended', 'pappai.app_stopped'].includes(e.code)) throw accountError((await readLease1(link.lease)).state ?? 'main_unreachable');
+      throw new MethodError(e.code, e.message, e.data);
+    }
+  }
 
   // ---- Methods
 
@@ -267,12 +278,37 @@ export function createAgent({runtime, self, config, provider, startBackend, keyM
     return {open: () => window({...what, lease: userLease, lent: windowLease}, {owner: call.lease, lessor: user?.lessor, access: {mcpLease: own ?? null, mcp, pappai, ...draws(imagegen)}, strict, defaults: NEUTRAL})};
   }
 
+  const cannotTravel = () => new MethodError('not_supported', 'The sessions of this APP cannot go to another one');
+  const noFormat = (format, known) => new MethodError('format_not_supported', `The format ${JSON.stringify(format.slice(0, 80))} is not supported here. Known: ${known.join(', ') || 'none'}`, {formats: known});
+  /** What the session can be exported as, or with a format {head, lines}. */
+  async function exported(row, format) {
+    const {index, reads, transfer} = await local();
+    if (!transfer) throw cannotTravel();
+    const atRest = () => { const {turn} = index.get(row.session) ?? row; if (turn) throw new MethodError('agent.busy', 'A turn is running', {turn}); };
+    atRest();
+    if (provider.exclusive && (await reads.get(row)).window) throw inUse();
+    const {turns, ...told} = await transfer.describe(row);
+    if (format === undefined) return told;
+    if (!told.formats.some(f => f.format === format)) throw noFormat(format, told.formats.map(f => f.format));
+    const lines = await transfer.read(row, format);
+    // Half a turn would be in it.
+    try { atRest(); } catch (e) { await lines.return?.(); throw e; }
+    return {head: {format, agent: provider.name, title: row.title, turns}, lines};
+  }
+
   /** One method on the backend. who: whose sessions it sees, what it adds to them. */
   async function serve(name, {input, lease, lent, session, ...rest}, {owner, lessor, callers, access, strict, defaults, signal}) {
     const {index, reads, sessions} = await local();
     const direct = owner === null;
     if (name === 'execute') return sessions.execute({input, lease, settings: sessionSettings(defaults, rest.settings), access, strict, resultSchema: rest.resultSchema, signal});
     if (name === 'session.create') return sessions.create({owner, lessor, lease, ...(lent ? {lent} : {}), title: rest.title, settings: sessionSettings(defaults, rest.settings), access, strict});
+    if (name === 'session.import') {
+      const {transfer} = await local(), {stream, ...what} = rest;
+      if (!transfer) throw cannotTravel();
+      const {head, lines} = await readPackage(await stream(), {limit: limits().maxSessionSize});
+      if (!transfer.formats().takes.includes(head.format)) throw noFormat(head.format, transfer.formats().takes);
+      return {...await sessions.import({owner, lessor, lease, title: what.title ?? head.title, settings: sessionSettings(defaults, what.settings), access, strict, head, lines, signal}), format: head.format};
+    }
     if (name === 'session.list') return reads.list({...rest, callers, ...(direct ? {} : {owner})});
     const row = visible(index.get(session), {lease: owner, callers});
     // Somebody who calls the main APP goes on with a profile's session as the profile left it.
@@ -286,6 +322,7 @@ export function createAgent({runtime, self, config, provider, startBackend, keyM
       case 'session.fork': return sessions.fork(row, {...rest, access: own});
       case 'session.compact': return sessions.compact(row, {access: own, signal});
       case 'session.handoff': return {output: await sessions.handoff(row, {signal})};
+      case 'session.export': return exported(row, rest.format);
       case 'session.interrupt': await sessions.interrupt(row); return {};
       case 'session.rename': await sessions.rename(row, rest.title); return {};
       case 'session.settings.set': await sessions.set(row, rest.settings); return {};
@@ -295,34 +332,59 @@ export function createAgent({runtime, self, config, provider, startBackend, keyM
   }
 
   const TEXT_IN = new Set(['session.send', 'session.run', 'execute']), TEXT_OUT = new Set(['session.handoff', 'execute']);
+  const needsStdout = ({format}, {call}) => { if (format !== undefined && !call.streams?.stdout) throw new MethodError('invalid_input', 'The session is written to stdout: take it from there', {path: '/format'}); };
+  const deliver = async (result, ctx) => { if (!result.lines) return result; await writePackage(await ctx.stdout(), result.head, result.lines); return {}; };
   const user = name => async (input, ctx) => {
     if (!mode()) throw unconfigured();
+    if (name === 'session.export') needsStdout(input, ctx);
+    if (mode() === 'lease' && (name === 'session.import' || name === 'session.export' && input.format !== undefined)) {
+      const body = await forMain(name, input, ctx);
+      return remoteStreams(name, body, ctx, name === 'session.import' ? {stdin: await ctx.stdin()} : {stdout: await ctx.stdout()});
+    }
     const text = TEXT_IN.has(name) ? await readInput(input, ctx) : undefined;
     let result;
     if (mode() === 'lease') result = await remote(name, input, ctx, text);
     else {
       if (input.lease !== undefined) await checkLease(runtime, {lease: input.lease, call: ctx.call, self});
       const {mcp, pappai, imagegen, defaults: {strict, ...defaults}} = settings();
-      result = await serve(name, {...input, ...(text !== undefined ? {input: text} : {})}, {owner: null, lessor: ctx.call.from, callers: callersOf(ctx.call), access: {mcpLease: null, mcp, pappai, ...draws(imagegen)}, strict: input.strict ?? strict, defaults, signal: ctx.signal});
+      result = await serve(name, {...input, ...(text !== undefined ? {input: text} : {}), ...(name === 'session.import' ? {stream: ctx.stdin} : {})}, {owner: null, lessor: ctx.call.from, callers: callersOf(ctx.call), access: {mcpLease: null, mcp, pappai, ...draws(imagegen)}, strict: input.strict ?? strict, defaults, signal: ctx.signal});
     }
-    return TEXT_OUT.has(name) ? answerText(result.output, ctx) : result;
+    return TEXT_OUT.has(name) ? answerText(result.output, ctx) : name === 'session.export' ? deliver(result, ctx) : result;
   };
   const account = name => async ({userLease, mcpLease: given, mcp = [], pappai = false, imagegen = false, strict = false, callers, ...input}, ctx) => {
     const user = await checkProfile(ctx, {userLease, mcpLease: given});
     // Without the lease the connections would be opened with the rights of this APP.
     if (mcp.length && !given) throw new MethodError('permission_denied', 'The connections in `mcp` need `mcpLease`');
     const text = TEXT_IN.has(name) ? await readInput(input, ctx) : undefined;
-    return serve(name, {...input, ...(name === 'session.list' && callers === null ? {leases: true} : {}), ...(userLease !== undefined ? {lease: userLease} : {}), ...(text !== undefined ? {input: text} : {})},
+    if (name === 'session.export') needsStdout(input, ctx);
+    const result = await serve(name, {...input, ...(name === 'session.import' ? {stream: ctx.stdin} : {}), ...(name === 'session.list' && callers === null ? {leases: true} : {}), ...(userLease !== undefined ? {lease: userLease} : {}), ...(text !== undefined ? {input: text} : {})},
       {owner: ctx.call.lease, lessor: user?.lessor, callers: callers ?? undefined, access: {mcpLease: given ?? null, mcp, pappai, ...draws(imagegen)}, strict, defaults: NEUTRAL, signal: ctx.signal});
+    return name === 'session.export' ? deliver(result, ctx) : result;
+  };
+  /** What the terminal shows: the sessions of everybody. */
+  const everySession = {
+    list: async (page, {call}) => {
+      if (!mode()) throw unconfigured();
+      return mode() === 'self' ? accountHere(call).list(page) : (await link.peer, accountThere(call).list(page));
+    },
+    export: async (input, ctx) => {
+      if (!mode()) throw unconfigured();
+      needsStdout(input, ctx);
+      if (mode() === 'self') return deliver(await serve('session.export', input, {owner: null}), ctx);
+      await link.peer;
+      const body = {...input, callers: null};
+      return input.format === undefined ? link.call('account.session.export', body) : remoteStreams('session.export', body, ctx, {stdout: await ctx.stdout()});
+    },
   };
 
   // ---- State and configuration
 
   const service = () => { const {provider: own} = settings(); return own ? {service: own.name} : {}; };
+  const formats = async () => { const {transfer} = await local(); return transfer ? {transfer: transfer.formats()} : {}; };
   async function accountState({account}) {
     if (!account) return {mode: null, state: 'unconfigured'};
     const read = async run => { try { const {version: _, provider: __, ...status} = await run(); return status; } catch (e) { const known = e.data?.state; return {state: known ?? 'error', ...(!known ? {hint: e.message} : HINTS[known] ? {} : {hint: e.data.hint})}; } };
-    if (account === 'self') return {mode: 'self', ...await read(async () => (await local()).status()), ...service()};
+    if (account === 'self') return {mode: 'self', ...await read(async () => ({...await (await local()).status(), ...await formats()})), ...service()};
     const {state} = await readLease1(account.lease);
     if (state) return {mode: 'lease', lease: account.lease, state};
     if (link?.lease === account.lease) return {mode: 'lease', lease: account.lease, ...await read(() => link.call('account.status', {}))};
@@ -335,8 +397,8 @@ export function createAgent({runtime, self, config, provider, startBackend, keyM
   }));
   async function status() {
     const {config: c, version} = config.get();
-    const [state, mcp] = await Promise.all([accountState(c), mcpStates(c.mcp)]);
-    return {provider: {name: provider.name, version: provider.version, ...(c.provider ? {baseUrl: c.provider.baseUrl} : {})}, account: state, mcp, pappai: c.pappai, ...draws(c.imagegen && !state.service), configVersion: version};
+    const [{transfer, ...state}, mcp] = await Promise.all([accountState(c), mcpStates(c.mcp)]);
+    return {provider: {name: provider.name, version: provider.version, ...(c.provider ? {baseUrl: c.provider.baseUrl} : {})}, account: state, mcp, pappai: c.pappai, ...draws(c.imagegen && !state.service), ...(transfer ? {transfer} : {}), configVersion: version};
   }
   /** The rule that this APP lacks to use its account, or null. */
   async function accountRule({account: a}, main) {
@@ -453,7 +515,7 @@ export function createAgent({runtime, self, config, provider, startBackend, keyM
       const {account: a} = settings(), {main, state} = typeof a === 'object' ? await readLease1(a.lease) : {}, lacks = state ? null : await accountRule({account: a}, main);
       return lacks && permission(lacks);
     },
-    accountOf: lease => accountState({account: {lease}}),
+    accountOf: async lease => { const {transfer: _, ...state} = await accountState({account: {lease}}); return state; },
     use: inTurn(async lease => {
       await keepProvider({});
       const {version} = await config.set({config: ({limits: _, provider: __, ...c}) => ({...c, account: {lease}})});
@@ -500,13 +562,15 @@ export function createAgent({runtime, self, config, provider, startBackend, keyM
   /** Of a sign-in that takes the place of the account of another APP once it has succeeded. */
   const result = begun => mode() === 'lease' ? {...begun, warnings: [...begun.warnings ?? [], 'After the sign-in this APP uses its own account. The sessions made so far stay with the main APP and are no longer seen here.']} : begun;
 
-  const names = ['session.create', 'session.list', 'session.get', 'session.history', 'session.send', 'session.run', 'session.interrupt', 'session.turn.get', 'session.rename', 'session.settings.set', 'session.fork', 'session.compact', 'session.handoff', 'session.delete', 'execute'];
+  const names = ['session.create', 'session.list', 'session.get', 'session.history', 'session.send', 'session.run', 'session.interrupt', 'session.turn.get', 'session.rename', 'session.settings.set', 'session.fork', 'session.compact', 'session.handoff', 'session.export', 'session.import', 'session.delete', 'execute'];
   const methods = {
     'agent.status': status,
     'agent.config.get': async () => { const {config: c, version} = config.get(); return {config: c, version}; },
     'agent.config.set': setConfig,
     'agent.models': async () => { if (!mode()) throw unconfigured(); return {models: await central.models()}; },
-    'account.status': async (_, ctx) => { asProfile(ctx); return {provider: provider.name, ...await (await local()).status(), ...service()}; },
+    'account.status': async (_, ctx) => { asProfile(ctx); return {provider: provider.name, ...await (await local()).status(), ...service(), ...await formats()}; },
+    [`${provider.name}.sessions.list`]: everySession.list,
+    [`${provider.name}.sessions.export`]: everySession.export,
     'account.models': async (_, ctx) => { asProfile(ctx); return models(); },
     ...(provider.accounts ? {
       [`${provider.name}.accounts.list`]: async () => (await several()).list(),
