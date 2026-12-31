@@ -67,15 +67,19 @@ export function connectApp(socketPath = '/run/pappai/rpc.sock', onMessage) {
   return {...peer, call: (node, method, input = {}, options = {}) => peer.request('call', {node, method, input, ...options})};
 }
 
+const LINE = 16 * 2 ** 20;
+const tooLong = message => { const text = JSON.stringify(message); return text.length > LINE / 4 && Buffer.byteLength(text) >= LINE; };
+
 /**
  * @param {object} options
  * @param {Record<string, (input: any, ctx: {id: string, call: any, signal: AbortSignal, stdin(): Promise<Socket>, stdout(): Promise<Socket>}) => any>} options.methods
+ * @param {(method: string) => ((input: any, ctx: object) => any) | undefined} [options.fallback] finds a method that `methods` does not have, for those the APP adds with update()
  * @param {(event: {name: string, from: string, data: any, subscriptionIds: string[]}) => void} [options.onEvent]
  * @param {(error: Error, method: string) => void} [options.onError] an error that is not a MethodError; the caller only learns `internal`
  */
-export function createRuntime({methods, onEvent = () => {}, onError = (e, method) => console.error(`${method}: ${e.name} ${e.code ?? ''}`),
+export function createRuntime({methods, fallback = () => undefined, onEvent = () => {}, onError = (e, method) => console.error(`${method}: ${e.name} ${e.code ?? ''}`),
   channel = new Socket({fd: 3, readable: true, writable: true}), socketPath = '/run/pappai/rpc.sock'}) {
-  const calls = new Map();
+  const calls = new Map(), idle = [];
 
   const stream = (call, name, signal) => new Promise((resolve, reject) => {
     const socket = connect(socketPath, () => { socket.write(JSON.stringify({stream: {call, channel: name}}) + '\n'); resolve(socket); });
@@ -92,8 +96,9 @@ export function createRuntime({methods, onEvent = () => {}, onError = (e, method
     calls.set(id, abort);
     let reply;
     try {
-      if (!Object.hasOwn(methods, method)) throw new MethodError('unknown_method', `The handler does not serve ${method}`);
-      const result = await methods[method](params.input, {id, call: params.call, signal: abort.signal,
+      const serve = Object.hasOwn(methods, method) ? methods[method] : fallback(method);
+      if (!serve) throw new MethodError('unknown_method', `The handler does not serve ${method}`);
+      const result = await serve(params.input, {id, call: params.call, signal: abort.signal,
         stdin: () => stream(id, 'stdin', abort.signal), stdout: () => stream(id, 'stdout', abort.signal)});
       reply = {id, result: result === undefined ? {} : result};
     } catch (e) {
@@ -105,7 +110,12 @@ export function createRuntime({methods, onEvent = () => {}, onError = (e, method
       }
     }
     calls.delete(id);
-    if (!abort.signal.aborted) peer.send(reply);
+    if (!abort.signal.aborted) {
+      // A longer line would close the channel in older versions of pappai, and with it every other call.
+      if (tooLong(reply)) reply = {id, error: {code: 'result_too_large', message: 'The answer is longer than 16 MiB'}};
+      peer.send(reply);
+    }
+    if (!calls.size) for (const done of idle.splice(0)) done();
   };
 
   const peer = createPeer(channel, m => {
@@ -130,6 +140,20 @@ export function createRuntime({methods, onEvent = () => {}, onError = (e, method
      * With mode "withoutData" the answer is "allowed", "denied" or "dependsOnData".
      */
     check: async (action, options = {}) => { const {allowed, decision} = await peer.request('checkPermissions', {action, ...options}); return decision ?? allowed; },
+    /** The entries of a node's catalog: options {features, schema, doc, description}. */
+    help: (node, options = {}) => peer.request('help', {node, ...options}),
+    /** Changes handlers and features of this APP until it stops; null removes one. They outlive the process. */
+    update: async change => { await peer.request('update', change); },
+    /** How many calls are being answered. */
+    get active() { return calls.size; },
+    /**
+     * Before the process ends: events and calls that come from now on wait for the next one (handler.sleep). Resolves when
+     * the calls that this process has accepted are answered; then exit.
+     */
+    sleep: async (options = {}) => {
+      await peer.request('handler.sleep', options);
+      if (calls.size) await new Promise(r => idle.push(r));
+    },
     publish: (event, data = {}, options = {}) => peer.request('publish', {event, data, ...options}),
     /** Replaces the subscriptions that this handler made for itself. They wake it after its process has ended, until the APP stops. */
     subscribe: async subscriptions => { await peer.request('handler.subscriptions.set', {subscriptions}); },

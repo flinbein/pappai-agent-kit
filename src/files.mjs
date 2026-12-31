@@ -7,7 +7,7 @@ import { MethodError, createPeer } from './runtime.mjs';
 // The limit of pappai for content inside a request.
 const PART = 2 ** 20;
 const MESSAGES = {'pappai.permission_denied': ['permission_denied', p => `The lease does not give access to ${p}`], 'pappai.not_found': ['not_found', p => `No such file: ${p}`],
-  'pappai.wrong_type': ['invalid_input', p => `${p} is not a file`]};
+  'pappai.wrong_type': ['invalid_input', p => `${p} is not a file`], 'pappai.file_exists': ['file_exists', p => `${p} exists already`]};
 
 /**
  * @param {(method: string, params: object) => Promise<any>} request sends files.* through the lease
@@ -34,6 +34,27 @@ export function fileAccess(request) {
       at = posix.resolve(posix.dirname(at), found.target);
     }
   };
+  // Whether a new file can appear at the path. Where /tmp is not lent, every operation gets an empty one that goes away
+  // with it, and writing there seems to work.
+  const trial = async (folder, path) => {
+    const file = `${folder}/.pappai-check-${randomUUID()}`;
+    try {
+      await ask('files.write', {path: file, mode: 'create', content: '', encoding: 'base64'});
+      await ask('files.stat', {path: file});
+    } catch (e) { throw ['permission_denied', 'not_found'].includes(e.code) ? denied(path) : e; }
+    await ask('files.remove', {path: file});
+  };
+  // pappai answers for the file keys; a lent path in /tmp is not one of them.
+  const access = async path => {
+    const {mode} = await ask('files.access', {path});
+    const tmp = mode === 'none' && path.startsWith('/tmp/');
+    if (mode !== 'RW' && !tmp) throw denied(path);
+    return {tmp};
+  };
+  const put = async (path, data, first) => {
+    for (let offset = 0; offset === 0 || offset < data.length; offset += PART)
+      await ask('files.write', {path, mode: offset ? 'append' : first, content: data.subarray(offset, offset + PART).toString('base64'), encoding: 'base64'});
+  };
   return {
     /** The whole file; larger than `limit` bytes is an error. */
     async read(path, {limit = Infinity} = {}) {
@@ -52,10 +73,7 @@ export function fileAccess(request) {
     },
     /** Whether write() will work, as far as one can tell before it. */
     async check(path) {
-      const {mode} = await ask('files.access', {path});
-      // pappai answers for the file keys; a lent path in /tmp is not one of them.
-      const tmp = mode === 'none' && path.startsWith('/tmp/');
-      if (mode !== 'RW' && !tmp) throw denied(path);
+      const {tmp} = await access(path);
       const found = await ask('files.stat', {path}).catch(e => { if (e.code !== 'not_found') throw e; return null; });
       // Adding nothing asks for the right to write and changes nothing.
       if (found?.type === 'file') { await ask('files.write', {path, mode: 'append', content: '', encoding: 'base64'}); return; }
@@ -63,20 +81,25 @@ export function fileAccess(request) {
       if (found && found.type !== 'symlink') throw notFile(path);
       const folder = posix.dirname(path);
       await ask('files.stat', {path: folder});
-      if (!tmp) return;
-      // Where /tmp is not lent, every operation gets an empty one that goes away with it, and writing there seems to work.
-      const trial = `${folder}/.pappai-check-${randomUUID()}`;
-      try {
-        await ask('files.write', {path: trial, mode: 'create', content: '', encoding: 'base64'});
-        await ask('files.stat', {path: trial});
-      } catch (e) { throw ['permission_denied', 'not_found'].includes(e.code) ? denied(path) : e; }
-      await ask('files.remove', {path: trial});
+      if (tmp) await trial(folder, path);
     },
+    /** Whether create() will work for files in the folder, which may not exist yet. Makes nothing. */
+    async checkFolder(path) {
+      const {tmp} = await access(path);
+      for (let at = path; ; at = posix.dirname(at)) {
+        const found = await follow(at).catch(e => { if (e.code !== 'not_found' || at === '/') throw e; return null; });
+        if (!found) continue;
+        if (found.type !== 'directory') throw new MethodError('invalid_input', `${at} is not a folder`, {path: at});
+        if (tmp) await trial(at, path);
+        return;
+      }
+    },
+    /** Makes the folder and those above it, if they are not there. */
+    async mkdir(path) { await ask('files.mkdir', {path, parents: true}); },
+    /** Creates the file; one that exists fails with file_exists and stays as it is. */
+    create: (path, data) => put(path, data, 'create'),
     /** Creates the file or replaces its content. */
-    async write(path, data) {
-      for (let offset = 0; offset === 0 || offset < data.length; offset += PART)
-        await ask('files.write', {path, mode: offset ? 'append' : 'replace', content: data.subarray(offset, offset + PART).toString('base64'), encoding: 'base64'});
-    },
+    write: (path, data) => put(path, data, 'replace'),
   };
 }
 

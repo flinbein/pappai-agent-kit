@@ -139,3 +139,35 @@ test('a code of pappai that a method passes on loses its prefix, which pappai ac
   c.call('1', 'fails');
   assert.deepEqual((await c.reply('1')).error, {code: 'not_found', message: 'gone', data: {a: 1}});
 });
+
+test('methods that the APP adds are found by fallback', async t => {
+  const {c, runtime} = await start(t, {'x.own': () => 'own'}, {fallback: name => (name.startsWith('tools.') ? input => [name, input] : undefined)});
+  await runtime.update({features: {'tools.a': {type: 'method'}, 'tools.b': null}});
+  assert.deepEqual((await c.request('update')).params, {features: {'tools.a': {type: 'method'}, 'tools.b': null}});
+  c.call('1', 'tools.a', {q: 1}); c.call('2', 'x.own'); c.call('3', 'other');
+  assert.deepEqual((await c.reply('1')).result, ['tools.a', {q: 1}]);
+  assert.equal((await c.reply('2')).result, 'own');
+  assert.equal((await c.reply('3')).error.code, 'unknown_method');
+});
+
+test('sleep waits for the calls that this process has accepted', async t => {
+  let finish;
+  const order = [];
+  const {c, runtime} = await start(t, {'x.slow': () => new Promise(r => { finish = r; })}, {}, () => { c.call('late', 'x.slow'); return {}; });
+  const slept = runtime.sleep().then(() => order.push('asleep'));
+  await c.request('handler.sleep');
+  await settle();
+  assert.equal(runtime.active, 1);
+  assert.deepEqual(order, []);
+  finish('done');
+  assert.equal((await c.reply('late')).result, 'done');
+  await slept;
+  assert.equal(runtime.active, 0);
+});
+
+test('an answer that is too long for a line becomes an error', async t => {
+  const {c} = await start(t, {'x.long': () => 'ы'.repeat(8.5 * 2 ** 20), 'x.fits': () => 'a'.repeat(9 * 2 ** 20)});
+  c.call('1', 'x.long'); c.call('2', 'x.fits');
+  assert.equal((await c.reply('1')).error.code, 'result_too_large');
+  assert.equal((await c.reply('2')).result.length, 9 * 2 ** 20);
+});

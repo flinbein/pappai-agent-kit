@@ -33,6 +33,9 @@ await runtime.closed;
 - A `MethodError` reaches the caller with its code, message and data. The caller learns only `internal` about any other error, so that no message leaks a secret; `onError(error, method)` gets the error itself. pappai accepts no code that starts with `pappai.` from a method, so the prefix is dropped.
 - `runtime.call(node, method, input, options)`, `me`, `publish` and `setSecret` act as the APP.
 - `runtime.subscribe([{id, node, events}])` replaces the subscriptions of the handler (`handler.subscriptions.set`). They last until the APP stops, so set them at every start.
+- `runtime.update({features, handlers})` adds methods and events while the APP runs, `null` removes one. They stay until the APP stops, also after the process has ended. `fallback(method)` of `createRuntime` finds the function of a method that is not in `methods`. `runtime.help(node, {features, schema, doc})` reads a catalog, also the APP's own.
+- `runtime.sleep()` announces the end of an idle process (`handler.sleep`) and resolves when the calls it has accepted are answered. Then exit: the next call or event starts a new process. `runtime.active` counts the calls in work.
+- An answer over 16 MiB fails with `result_too_large`: send large data to `stdout()` or to a file.
 - `connectApp()` gives the same `call` to a process that is not the persistent handler, such as a terminal method.
 
 ## Leases named by ID
@@ -59,7 +62,7 @@ try {
 } finally { files.close(); }
 ```
 
-`leaseFiles` takes a lease for one call or a lasting one. `read` and `write` take files of any size; `read` follows links and refuses anything that is not a file, such as a device. `check` fails if `write` would, so use it before long work. In `/tmp` it makes an empty file for a moment, because a `/tmp` that is not lent takes files and loses them. Errors are `MethodError`s that name the path.
+`leaseFiles` takes a lease for one call or a lasting one. `read` and `write` take files of any size; `read` follows links and refuses anything that is not a file, such as a device. `check` fails if `write` would, so use it before long work. In `/tmp` it makes an empty file for a moment, because a `/tmp` that is not lent takes files and loses them. For new files whose names you choose, `checkFolder(path)` asks the same about a folder that may not exist yet, `mkdir(path)` makes it, and `create(path, data)` never replaces a file (`file_exists`). Errors are `MethodError`s that name the path.
 
 ## Sessions and their owners
 

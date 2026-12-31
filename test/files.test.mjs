@@ -14,10 +14,12 @@ function lease(tree = {}, {refused = [], readOnly = [], sealed = [], tmp = []} =
     const item = tree[p.path];
     if (method === 'files.access') return {mode: p.path.startsWith('/tmp/') ? 'none' : readOnly.some(r => p.path.startsWith(r)) ? 'R' : 'RW', sources: [{}], masked: false};
     if (method === 'files.remove') { delete tree[p.path]; return {}; }
+    if (method === 'files.mkdir') { for (let at = p.path; at !== '/'; at = posix.dirname(at)) tree[at] ??= null; return {}; }
     if (method === 'files.write') {
       if (sealed.some(r => p.path.startsWith(r))) fail('pappai.permission_denied');
       // Every operation has a /tmp of its own, with nothing but the lent paths in it.
       if (p.path.startsWith('/tmp/') && !tmp.some(r => p.path.startsWith(r))) return {};
+      if (p.mode === 'create' && item !== undefined) fail('pappai.file_exists');
       const data = Buffer.from(p.content, 'base64');
       assert.ok(data.length <= MB);
       tree[p.path] = p.mode === 'append' ? Buffer.concat([item, data]) : data;
@@ -83,4 +85,18 @@ test('only a file is read, and never more than the limit', async () => {
   assert.ok(!calls.some(([method, path]) => method === 'files.read' && path === '/w/zero'));
   await assert.rejects(files.read('/w/grows', {limit: 3 * MB}), {code: 'invalid_input', message: /larger than 3 MB/});
   await assert.rejects(files.check('/w/zero'), {code: 'invalid_input'});
+});
+
+test('new files go to a folder that may not exist yet, and replace nothing', async () => {
+  const l = lease({'/w': null, '/w/a': big, '/r': null, '/w/link': {type: 'symlink', size: 1, target: 'a'}, '/tmp': null, '/tmp/out': null}, {refused: ['/x'], readOnly: ['/r'], tmp: ['/tmp/out']});
+  const before = Object.keys(l.tree);
+  for (const path of ['/w', '/w/new/deep', '/tmp/out', '/tmp/out/new']) await l.files.checkFolder(path);
+  assert.deepEqual(Object.keys(l.tree), before, 'the check makes nothing');
+  for (const path of ['/x/new', '/r/new', '/tmp/other', '/tmp/other/new']) await assert.rejects(l.files.checkFolder(path), e => e.code === 'permission_denied' && e.message.includes(path), path);
+  for (const path of ['/w/a', '/w/a/new', '/w/link']) await assert.rejects(l.files.checkFolder(path), {code: 'invalid_input'}, path);
+  await l.files.mkdir('/w/new/deep');
+  await l.files.create('/w/new/deep/f', big);
+  assert.ok(l.tree['/w/new/deep/f'].equals(big));
+  await assert.rejects(l.files.create('/w/new/deep/f', Buffer.from('x')), e => e.code === 'file_exists' && e.message.includes('/w/new/deep/f'));
+  assert.ok(l.tree['/w/new/deep/f'].equals(big));
 });
