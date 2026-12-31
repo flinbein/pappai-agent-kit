@@ -9,6 +9,7 @@ Building blocks for [pappai](https://github.com/flinbein/pappai) APPs that run o
 - [`accounts`](#several-accounts): several sign-ins of one APP, and a switch that waits for running turns.
 - [`bridge`](#mcp-bridge): an MCP server for an agent over a streaming method, which reconnects.
 - [`mcp`](#mcp-servers-of-a-session): all MCP servers of a session, with names, a check and the tools of pappai.
+- [`transfer`](#sessions-between-apps): a session on its way to another APP.
 - `instructions`: what every session is told about pappai, and the request for a summary that another agent can start from.
 
 ## Runtime
@@ -67,6 +68,22 @@ try {
 ## Sessions and their owners
 
 `SessionIndex` keeps which session works through which lease and who gave it (`lessor`). `agent.session.*` and the events of a session are only for its owner: `callersOf(call)` names everybody in whose name a method is called, and `visible(row, {callers})` throws the same error for a foreign session and for a missing one. A session without a lease is unbound: it works only in a terminal, with what the window lends. Call `learnLessors(runtime, index)` before anything is published: an index of an older version does not know the owners.
+
+## Sessions between APPs
+
+`agent.session.export` writes a session as JSON lines and `agent.session.import` makes a new one from them. The first line is `{"v": 1, "format", "agent", "title", "turns"}` and the last `{"end": true}`; without it nothing is imported. An agent has a format of its own that loses little, and all share `history`:
+
+```json
+{"type": "turn", "time": 1798693453861}
+{"type": "user", "text": "Fix the test"}
+{"type": "tool", "name": "Bash", "input": "{\"command\":\"npm test\"}", "output": "1 failed", "failed": true}
+{"type": "assistant", "text": "It expects another date."}
+{"type": "summary", "text": "What was before a compaction"}
+```
+
+`createAgent` serves the methods for a backend that has `transfer` and `sessions.import()`; their form is described in `src/agent.mjs`. Lines come from whoever calls the import, so a backend takes only what it knows: `asHistory(line)` checks one line of a history. Messages of a system or a developer have no place there, because the instructions belong to the new APP. An import must keep nothing before the lines have ended without an error.
+
+`chooseFormat` finds the best format that one APP gives and another takes, and `callStreams` calls a method with `stdin` and `stdout` for an APP that moves sessions itself.
 
 ## Terminals
 
