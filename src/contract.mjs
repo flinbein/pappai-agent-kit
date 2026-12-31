@@ -26,6 +26,12 @@ const config = extra => object({
   limits: describe(object({maxSessionSize: {type: ['string', 'integer']}, maxActiveTurns: integer, unboundDays: describe(integer, 'Sessions without a lease are deleted after this many days without use, 30 by default.')}), 'Only with the account "self".'),
 });
 
+const provider = describe(object({
+  baseUrl: describe(string, 'The address before `/responses` and `/models`, such as "https://api.example.com/v1".'),
+  name: describe(string, 'How people see it; the host of the address by default.'),
+  models: describe({type: 'array', items: object({id: string, window: describe(integer, 'Tokens.'), efforts: describe(strings, 'From the weakest to the strongest.'), images: describe(boolean, 'It reads images.')}, ['id'])}, 'Adds to the list of the provider or corrects it.'),
+}, ['baseUrl']), 'Another provider with the Responses API and tools; its accounts sign in with a key. It can be changed only while the APP has neither sessions nor accounts.');
+
 const STREAM_IN = {stdin: 'optional'}, STREAM_OUT = {stdout: 'optional'};
 // [input, required, extra fields of the method, what a twin for profiles also takes]
 const SESSION = {
@@ -104,10 +110,10 @@ export function accountFeatures({name, title, handler = 'main', login}) {
 
 /**
  * The features that every agent APP declares; the APP adds its sign-in.
- * @param {{title: string, handler?: string, imagegen?: boolean, terminal?: {name: string, handler: string}}} options title: the name of the agent for people; imagegen: it can draw;
+ * @param {{title: string, handler?: string, imagegen?: boolean, provider?: boolean, terminal?: {name: string, handler: string}}} options title: the name of the agent for people; imagegen: it can draw; provider: it can work with another provider;
  *   terminal: its own program on a terminal: the name of the method and the handler, a process for each call
  */
-export function agentFeatures({title, handler = 'main', imagegen = false, terminal}) {
+export function agentFeatures({title, handler = 'main', imagegen = false, provider: other = false, terminal}) {
   const method = ([description, properties, required, extra], change = x => x) =>
     ({type: 'method', handler, description, ...extra, schema: {input: change(object(properties, required))}});
   // The profile adds its own lease with the MCP connections, which the main APP cannot give itself.
@@ -128,7 +134,7 @@ export function agentFeatures({title, handler = 'main', imagegen = false, termin
     agent: {type: 'document', description: `How to use ${title} sessions, and the permissions they need.`, doc: doc(title, terminal)},
     'agent.status': method(['Read the state of the account, the MCP connections and the configuration.', {}, [], {readOnly: true}]),
     'agent.config.get': method(['Read the configuration.', {}, [], {readOnly: true}]),
-    'agent.config.set': method(['Replace the configuration; answers with warnings about missing permissions.', {config: config(imagegen ? {imagegen: describe(boolean, 'Let the agents of this APP generate images, and serve the method for it. True by default.')} : {}), baseVersion: {type: 'integer', minimum: 0}, strict: describe(boolean, 'Refuse a configuration that would give warnings.')}, ['config'], {}]),
+    'agent.config.set': method(['Replace the configuration; answers with warnings about missing permissions.', {config: config({...(imagegen ? {imagegen: describe(boolean, 'Let the agents of this APP generate images, and serve the method for it. True by default.')} : {}), ...(other ? {provider} : {})}), baseVersion: {type: 'integer', minimum: 0}, strict: describe(boolean, 'Refuse a configuration that would give warnings.')}, ['config'], {}]),
     'agent.models': method(['List the models of the account and their efforts.', {}, [], {readOnly: true}]),
     'agent.execute': method(EXECUTE),
     'agent.session': {type: 'document', description: 'Sessions: create them, send messages, read the history.', doc: `How to begin is in the document \`agent\`.`},

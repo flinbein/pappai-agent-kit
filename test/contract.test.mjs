@@ -73,3 +73,8 @@ test('the manual names the terminal only where there is one', () => {
   assert.match(f.agent.doc, /`codex\.terminal`, on the page Account[\s\S]*Whoever may call `codex\.terminal`/);
   assert.ok(!features.agent.doc.includes('terminal'));
 });
+
+test('only an APP that can work with another provider has a field for it', () => {
+  const field = options => agentFeatures({title: 'Codex', ...options})['agent.config.set'].schema.input.properties.config.properties.provider;
+  assert.deepEqual([field({}), field({provider: true}).required], [undefined, ['baseUrl']]);
+});

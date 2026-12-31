@@ -37,17 +37,40 @@ function checkSettings(c, value, path, extra = []) {
   if (value.skills !== undefined) c.list(value.skills, `${path}/skills`, c.absolute);
 }
 
+/** The address of a provider without a slash at its end. It may be a server on the local network, so http is allowed. */
+function checkProvider(c, value) {
+  const {baseUrl, name, models} = c.fields(value, '/provider', ['baseUrl', 'name', 'models']);
+  const address = typeof baseUrl === 'string' ? baseUrl.trim().replace(/\/+$/, '') : '', url = URL.canParse(address) ? new URL(address) : null;
+  if (!url || !/^https?:$/.test(url.protocol)) c.fail('/provider/baseUrl', 'expected an address such as "https://api.example.com/v1"');
+  // It is shown to everybody who may read the state of the APP.
+  if (url.username || url.password || /[?#]/.test(address)) c.fail('/provider/baseUrl', 'expected an address without a password, a query or a fragment; the key belongs to an account');
+  if (name !== undefined) c.text(name, '/provider/name');
+  const ids = new Set();
+  if (models !== undefined) c.list(models, '/provider/models', (m, path) => {
+    c.fields(m, path, ['id', 'window', 'efforts', 'images']);
+    c.text(m.id, `${path}/id`);
+    if (ids.has(m.id)) c.fail(`${path}/id`, 'this model is already listed');
+    ids.add(m.id);
+    if (m.window !== undefined && !(Number.isSafeInteger(m.window) && m.window > 0)) c.fail(`${path}/window`, 'expected a whole number of tokens above 0');
+    if (m.efforts !== undefined) c.list(m.efforts, `${path}/efforts`, c.text);
+    if (m.images !== undefined) c.flag(m.images, `${path}/images`);
+  });
+  return {baseUrl: address, name: name ?? url.host, ...(models ? {models} : {})};
+}
+
 /**
  * Returns the configuration with its defaults, or throws invalid_config with the path of the wrong field.
- * @param {{imagegen?: boolean}} [provider] imagegen: it can draw, so there is a switch for it
+ * @param {{imagegen?: boolean, provider?: boolean}} [able] imagegen: the APP can draw, so there is a switch for it; provider: it can work with another provider
  */
-export function validateConfig(value, {imagegen: draws = false} = {}) {
+export function validateConfig(value, {imagegen: draws = false, provider: other = false} = {}) {
   const c = checker('invalid_config', '');
-  c.fields(value, '', ['account', 'mcp', 'pappai', ...(draws ? ['imagegen'] : []), 'defaults', 'limits']);
-  const {account, mcp = [], pappai = true, imagegen = true, defaults = {}, limits} = value;
+  c.fields(value, '', ['account', 'mcp', 'pappai', ...(draws ? ['imagegen'] : []), ...(other ? ['provider'] : []), 'defaults', 'limits']);
+  const {account, mcp = [], pappai = true, imagegen = true, defaults = {}, limits, provider} = value;
   const profile = isObject(account);
   if (profile) c.text(c.fields(account, '/account', ['lease']).lease, '/account/lease');
   else if (account !== undefined && account !== 'self') c.fail('/account', 'expected "self" or {"lease": "LEASE_ID"}');
+  if (provider !== undefined && profile) c.fail('/provider', 'only the APP that holds the account names its provider');
+  const own = provider !== undefined ? checkProvider(c, provider) : null;
   const nodes = new Set();
   c.list(mcp, '/mcp', (entry, path) => {
     c.fields(entry, path, ['node', 'tools']);
@@ -70,7 +93,7 @@ export function validateConfig(value, {imagegen: draws = false} = {}) {
     for (const k of ['maxActiveTurns', 'unboundDays']) if (limits[k] !== undefined && !(Number.isSafeInteger(limits[k]) && limits[k] > 0)) c.fail(`/limits/${k}`, 'expected a whole number above 0');
   }
   return {
-    ...(account !== undefined ? {account} : {}), mcp, pappai, ...(draws ? {imagegen} : {}),
+    ...(account !== undefined ? {account} : {}), mcp, pappai, ...(draws ? {imagegen} : {}), ...(own ? {provider: own} : {}),
     defaults: {strict: false, skills: [], ...defaults, project: {instructions: true, skills: true, ...defaults.project}},
     ...(account === 'self' || limits ? {limits: {maxSessionSize: '200MB', maxActiveTurns: 4, unboundDays: 30, ...limits}} : {}),
   };

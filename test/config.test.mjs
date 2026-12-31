@@ -82,3 +82,36 @@ test('the switch for images is there only for a provider that draws', () => {
   assert.throws(() => validateConfig({imagegen: true}), {code: 'invalid_config', data: {path: '/imagegen'}});
   assert.ok(!('imagegen' in validateConfig({})));
 });
+
+const own = value => validateConfig(value, {provider: true}), refuses = (provider, path, rest = {}) => assert.throws(() => own({provider, ...rest}), at(path));
+
+test('another provider is an address; its name is the host', () => {
+  assert.deepEqual(own({provider: {baseUrl: ' https://api.deepseek.com/ \n'}}).provider, {baseUrl: 'https://api.deepseek.com', name: 'api.deepseek.com'});
+  assert.deepEqual(own({provider: {baseUrl: 'https://openrouter.ai/api/v1', name: 'OpenRouter'}}).provider, {baseUrl: 'https://openrouter.ai/api/v1', name: 'OpenRouter'});
+  assert.equal(own({provider: {baseUrl: 'http://localhost:8080/v1//'}}).provider.baseUrl, 'http://localhost:8080/v1');
+  assert.ok(!('provider' in own({})));
+  // What was stored is read again as it is.
+  const {provider} = own({provider: {baseUrl: 'https://x.example/', models: [{id: 'm'}]}});
+  assert.deepEqual(own({provider}).provider, provider);
+});
+
+test('an address that is none, or that holds a secret, is refused', () => {
+  for (const baseUrl of [undefined, 5, '', 'deepseek', 'ftp://x.example', 'https://user:pass@x.example', 'https://x.example/v1?key=1', 'https://x.example/#a']) refuses({baseUrl}, '/provider/baseUrl');
+  refuses({baseUrl: 'https://x.example', key: 'k'}, '/provider/key');
+  refuses('https://x.example', '/provider');
+});
+
+test('the models of a provider can be described', () => {
+  const models = [{id: 'a', window: 1000, efforts: ['low', 'high'], images: true}, {id: 'b'}], baseUrl = 'https://x.example';
+  assert.deepEqual(own({provider: {baseUrl, models}}).provider.models, models);
+  refuses({baseUrl, models: [{id: ''}]}, '/provider/models/0/id');
+  refuses({baseUrl, models: [{id: 'a'}, {id: 'a'}]}, '/provider/models/1/id');
+  for (const window of [0, 1.5, '1M']) refuses({baseUrl, models: [{id: 'a', window}]}, '/provider/models/0/window');
+  refuses({baseUrl, models: [{id: 'a', efforts: ['']}]}, '/provider/models/0/efforts/0');
+  refuses({baseUrl, models: [{id: 'a', images: 1}]}, '/provider/models/0/images');
+});
+
+test('only the APP that holds the account names the provider', () => {
+  refuses({baseUrl: 'https://x.example'}, '/provider', {account: {lease: 'L'}});
+  rejects({provider: {baseUrl: 'https://x.example'}}, '/provider');
+});
