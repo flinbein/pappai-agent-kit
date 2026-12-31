@@ -2,12 +2,13 @@ import assert from 'node:assert/strict';
 import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { Readable, Writable } from 'node:stream';
+import { PassThrough, Readable, Writable } from 'node:stream';
 import test from 'node:test';
 import { createAgent } from '../src/agent.mjs';
 import { ConfigStore, validateConfig } from '../src/config.mjs';
 import { MethodError, OperationError } from '../src/runtime.mjs';
 import { SessionIndex } from '../src/sessions.mjs';
+import { closing } from '../src/transfer.mjs';
 
 const tick = () => new Promise(r => setTimeout(r, 15));
 const fail = (code, message) => { throw new OperationError({code, message}); };
@@ -830,4 +831,23 @@ test('an APP whose sessions cannot travel says so', async t => {
   assert.equal('transfer' in await a.call('agent.status'), false);
   await assert.rejects(a.call('agent.session.export', {session}), {code: 'not_supported'});
   await assert.rejects(take(a, {lease: 'L'}, 'x'), {code: 'not_supported'});
+});
+
+test('an export and an import that do not begin close what they read', async t => {
+  const w = workspace(), a = await app(t, w, 'MAIN', {account: 'self'}, {transfer: travels, exclusive: true});
+  w.lease('L', 'CALLER', ['MAIN']);
+  const {session} = await a.call('agent.session.create', {lease: 'L'}), b = a.local[0], input = {session, format: 'history'};
+  let closed = 0, meanwhile = () => {};
+  const read = b.transfer.read;
+  b.transfer.read = async (...x) => { const lines = await read(...x); meanwhile(); return closing(lines, () => { closed++; }); };
+  await assert.rejects(a.call('agent.session.export', input, {streams: {stdout: true}}, {stdout: async () => { throw new Error('gone'); }}));
+  assert.equal(closed, 1);
+  const get = b.reads.get;
+  meanwhile = () => { b.reads.get = async row => ({...await get(row), window: true}); };
+  await assert.rejects(give(a, input), {code: 'agent.session_in_use'});
+  assert.equal(closed, 2);
+  const stdin = new PassThrough();
+  stdin.write('{"v":1,"format":"unknown","agent":"x"}\n');
+  await assert.rejects(a.call('agent.session.import', {lease: 'L'}, {streams: {stdin: true}}, {stdin: async () => stdin}), {code: 'format_not_supported'});
+  assert.ok(stdin.destroyed);
 });

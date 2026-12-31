@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { PassThrough, Readable, Writable } from 'node:stream';
 import test from 'node:test';
-import { asHistory, callStreams, chooseFormat, readPackage, writePackage } from '../src/transfer.mjs';
+import { asHistory, callStreams, chooseFormat, closing, fileLines, readPackage, writePackage } from '../src/transfer.mjs';
 
 const HEAD = {v: 1, format: 'history', agent: 'codex', title: 'T', turns: 1};
 const text = (...lines) => Readable.from([Buffer.from(lines.map(l => (typeof l === 'string' ? l : JSON.stringify(l)) + '\n').join(''))]);
@@ -84,4 +84,38 @@ test('a call through a lease ends with the one that it serves', async () => {
   const out = new PassThrough();
   setTimeout(() => out.destroy(), 100);
   await assert.rejects(callStreams('L', 'N', 'm', {}, {stdout: out}, stay), {code: 'closed'});
+});
+
+test('a package that nobody goes on to read is closed', async () => {
+  const pipe = new PassThrough();
+  pipe.write(JSON.stringify(HEAD) + '\n');
+  const {lines} = await readPackage(pipe);
+  await lines.return();
+  assert.ok(pipe.destroyed);
+});
+
+test('what lines are read from is closed once, whatever happens', async () => {
+  let closed = 0;
+  const make = lines => closing(lines, () => { closed++; });
+  await make(from([1])).return();
+  assert.equal(closed, 1);
+  assert.deepEqual(await all(make(from([1, 2]))), [1, 2]);
+  assert.equal(closed, 2);
+  await assert.rejects(all(make((async function* () { yield 1; throw new Error('x'); })())), /x/);
+  assert.equal(closed, 3);
+});
+
+test('a title is short and has no control characters', async () => {
+  const {head} = await read(text({...HEAD, title: `a\n\u001b[31m${'\u{1F600}'.repeat(2 ** 20)}`}, {end: true}));
+  assert.ok(head.title.startsWith('a  [31m\u{1F600}'));
+  assert.equal([...head.title].length, 200);
+});
+
+test('a history that an import would refuse does not leave', async () => {
+  await assert.rejects(writePackage(new PassThrough().resume(), HEAD, from([{type: 'tool', name: 'x', input: {a: 1}, output: ''}])), {code: 'invalid_package'});
+});
+
+test('the lines of a file are counted', async () => {
+  assert.deepEqual(await all(fileLines(from([{a: 1}, {b: 2}]), 100)), ['{"a":1}\n', '{"b":2}\n']);
+  await assert.rejects(all(fileLines(from([{a: 'x'.repeat(60)}, {b: 'x'.repeat(60)}]), 100)), {code: 'agent.session_too_large'});
 });

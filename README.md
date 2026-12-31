@@ -81,7 +81,7 @@ try {
 {"type": "summary", "text": "What was before a compaction"}
 ```
 
-`createAgent` serves the methods for a backend that has `transfer` and `sessions.import()`; their form is described in `src/agent.mjs`. Lines come from whoever calls the import, so a backend takes only what it knows: `asHistory(line)` checks one line of a history. Messages of a system or a developer have no place there, because the instructions belong to the new APP. An import must keep nothing before the lines have ended without an error.
+`createAgent` serves the methods for a backend that has `transfer` and `sessions.import()`; their form is described in `src/agent.mjs`. Lines come from whoever calls the import, so a backend takes only what it knows: `asHistory(line)` checks one line of a history. Messages of a system or a developer have no place there, because the instructions belong to the new APP. An import must keep nothing before the lines have ended without an error, and `fileLines(rows, limit)` counts what it writes. A generator that nobody has begun closes nothing, so `read()` of a backend returns `closing(lines, close)`.
 
 `chooseFormat` finds the best format that one APP gives and another takes, and `callStreams` calls a method with `stdin` and `stdout` for an APP that moves sessions itself.
 

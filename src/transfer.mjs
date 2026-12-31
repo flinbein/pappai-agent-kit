@@ -5,11 +5,38 @@ import { once } from 'node:events';
 import { finished, pipeline } from 'node:stream/promises';
 import { MethodError, OperationError } from './runtime.mjs';
 
-const VERSION = 1;
+const VERSION = 1, TITLE = 200;
 /** The format that every agent can give and take: messages, tools and summaries, no thoughts. */
 export const HISTORY = 'history';
 
+const tooLarge = () => new MethodError('agent.session_too_large', 'The session is larger than this APP allows (limits.maxSessionSize)');
 const invalid = (line, what) => new MethodError('invalid_package', `This is not a whole session: ${what}${line ? ` in line ${line}` : ''}`);
+
+/** Lines whose return() also closes what they are read from when nobody has begun: a generator runs no `finally` then. */
+export function closing(lines, close) {
+  let closed = null;
+  const end = () => closed ??= Promise.resolve(close());
+  return {
+    [Symbol.asyncIterator]() { return this; },
+    async next() {
+      let step;
+      try { step = await lines.next(); } catch (e) { await end(); throw e; }
+      if (step.done) await end();
+      return step;
+    },
+    async return(value) { try { await lines.return(); } finally { await end(); } return {done: true, value}; },
+  };
+}
+
+/** The text of a new session file. What a package says in few bytes may take many there. */
+export async function* fileLines(rows, limit) {
+  let size = 0;
+  for await (const row of rows) {
+    const line = JSON.stringify(row) + '\n';
+    if ((size += Buffer.byteLength(line)) >= limit) throw tooLarge();
+    yield line;
+  }
+}
 
 /** @param {import('node:stream').Writable} stream @param {{format: string, agent: string, title: string | null, turns: number}} head @param {AsyncIterable<object>} lines */
 export async function writePackage(stream, head, lines) {
@@ -21,16 +48,19 @@ export async function writePackage(stream, head, lines) {
     if (!stream.write(JSON.stringify(line) + '\n')) await once(stream, 'drain', {signal: abort.signal});
   };
   await write({v: VERSION, ...head});
-  for await (const line of lines) await write(line);
+  for await (const line of lines) await write(head.format === HISTORY ? asHistory(line) : line);
   await write({end: true});
   stream.end();
   await over;
 }
 
+/** Everybody who lists the sessions gets it. */
+const titleOf = title => [...title.slice(0, 2 * TITLE)].slice(0, TITLE).join('').replace(/\p{Cc}/gu, ' ');
+
 async function* linesOf(stream, limit) {
   let parts = [], size = 0;
   for await (const chunk of stream) {
-    if ((size += chunk.length) > limit) throw new MethodError('agent.session_too_large', 'The session is larger than this APP allows (limits.maxSessionSize)');
+    if ((size += chunk.length) > limit) throw tooLarge();
     let rest = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
     for (let i; (i = rest.indexOf(10)) >= 0; rest = rest.subarray(i + 1)) { yield Buffer.concat([...parts, rest.subarray(0, i)]).toString(); parts = []; }
     if (rest.length) parts.push(rest);
@@ -41,10 +71,12 @@ async function* linesOf(stream, limit) {
 /**
  * The lines end with invalid_package when the package is not whole, so an import must not keep anything before they have ended.
  * @param {import('node:stream').Readable} stream
- * @returns {Promise<{head: {format: string, agent: string, title: string | null, turns: number}, lines: AsyncIterable<object>}>}
+ * @returns {Promise<{head: {format: string, agent: string, title: string | null, turns: number}, lines: AsyncIterable<object>}>} lines.return() closes the stream, also when nobody has read them
  */
 export async function readPackage(stream, {limit = Infinity} = {}) {
-  const source = linesOf(stream, limit);
+  const source = linesOf(stream, limit), close = () => { stream.destroy(); };
+  // It may fail while nobody reads; the reading tells.
+  stream.on('error', () => {});
   let number = 0;
   const next = async () => {
     const {value, done} = await source.next();
@@ -59,8 +91,8 @@ export async function readPackage(stream, {limit = Infinity} = {}) {
     const head = await next();
     if (!head || head.v !== VERSION || typeof head.format !== 'string' || typeof head.agent !== 'string') throw invalid(1, 'an unknown beginning');
     return {
-      head: {v: VERSION, format: head.format, agent: head.agent, title: typeof head.title === 'string' ? head.title : null, turns: Number.isSafeInteger(head.turns) ? head.turns : 0},
-      lines: (async function* () {
+      head: {v: VERSION, format: head.format, agent: head.agent, title: typeof head.title === 'string' ? titleOf(head.title) : null, turns: Number.isSafeInteger(head.turns) ? head.turns : 0},
+      lines: closing((async function* () {
         try {
           for (;;) {
             const line = await next();
@@ -70,9 +102,9 @@ export async function readPackage(stream, {limit = Infinity} = {}) {
           }
           if (await next()) throw invalid(number, 'more after the end');
         } finally { await source.return(); }
-      })(),
+      })(), close),
     };
-  } catch (e) { await source.return(); throw e; }
+  } catch (e) { await source.return(); close(); throw e; }
 }
 
 const text = v => typeof v === 'string', KINDS = {

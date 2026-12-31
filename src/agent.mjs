@@ -59,7 +59,7 @@ async function answerText(output, {call, stdout}) {
  * @param {(publish: (of: {owner: string | null, lessor: string | null}, name: string, data: object) => void, limits: () => {maxSessionSize: number, maxActiveTurns: number, unboundDays: number}, more: {provider?: object}) => Promise<object>} options.startBackend
  *   provider: that of the configuration;
  *   gives {status(), index, reads: {list, get, history, turn}, sessions, openTerminal?({row, access, lent?, cwd?}), account?: {signIn, status(), start(), cancel(), logout()}, models?(), stop({finish})};
- *   transfer?: {formats(): {gives, takes}, describe(row): Promise<{formats, turns, tokens?, window?}>, read(row, format): Promise<AsyncIterable<object>>}: how its sessions go to
+ *   transfer?: {formats(): {gives, takes}, describe(row): Promise<{formats, turns, tokens?, window?}>, read(row, format): Promise<AsyncIterable<object>>}, whose return() closes what it reads (closing() in transfer.mjs): how its sessions go to
  *   other APPs, see transfer.mjs; read() gives the session as it is when it returns; sessions.import() takes what create() does and {head, lines};
  *   reconfigure?(provider): for an APP that can work with another provider;
  *   accounts?: Accounts of accounts.mjs, for an APP with several; `account` is the one in use;
@@ -284,15 +284,18 @@ export function createAgent({runtime, self, config, provider, startBackend, keyM
   async function exported(row, format) {
     const {index, reads, transfer} = await local();
     if (!transfer) throw cannotTravel();
-    const atRest = () => { const {turn} = index.get(row.session) ?? row; if (turn) throw new MethodError('agent.busy', 'A turn is running', {turn}); };
-    atRest();
-    if (provider.exclusive && (await reads.get(row)).window) throw inUse();
+    const atRest = async () => {
+      if (provider.exclusive && (await reads.get(row)).window) throw inUse();
+      const {turn} = index.get(row.session) ?? row;
+      if (turn) throw new MethodError('agent.busy', 'A turn is running', {turn});
+    };
+    await atRest();
     const {turns, ...told} = await transfer.describe(row);
     if (format === undefined) return told;
     if (!told.formats.some(f => f.format === format)) throw noFormat(format, told.formats.map(f => f.format));
     const lines = await transfer.read(row, format);
     // Half a turn would be in it.
-    try { atRest(); } catch (e) { await lines.return?.(); throw e; }
+    try { await atRest(); } catch (e) { await lines.return?.(); throw e; }
     return {head: {format, agent: provider.name, title: row.title, turns}, lines};
   }
 
@@ -306,8 +309,10 @@ export function createAgent({runtime, self, config, provider, startBackend, keyM
       const {transfer} = await local(), {stream, ...what} = rest;
       if (!transfer) throw cannotTravel();
       const {head, lines} = await readPackage(await stream(), {limit: limits().maxSessionSize});
-      if (!transfer.formats().takes.includes(head.format)) throw noFormat(head.format, transfer.formats().takes);
-      return {...await sessions.import({owner, lessor, lease, title: what.title ?? head.title, settings: sessionSettings(defaults, what.settings), access, strict, head, lines, signal}), format: head.format};
+      try {
+        if (!transfer.formats().takes.includes(head.format)) throw noFormat(head.format, transfer.formats().takes);
+        return {...await sessions.import({owner, lessor, lease, title: what.title ?? head.title, settings: sessionSettings(defaults, what.settings), access, strict, head, lines, signal}), format: head.format};
+      } finally { await lines.return(); }
     }
     if (name === 'session.list') return reads.list({...rest, callers, ...(direct ? {} : {owner})});
     const row = visible(index.get(session), {lease: owner, callers});
@@ -333,7 +338,7 @@ export function createAgent({runtime, self, config, provider, startBackend, keyM
 
   const TEXT_IN = new Set(['session.send', 'session.run', 'execute']), TEXT_OUT = new Set(['session.handoff', 'execute']);
   const needsStdout = ({format}, {call}) => { if (format !== undefined && !call.streams?.stdout) throw new MethodError('invalid_input', 'The session is written to stdout: take it from there', {path: '/format'}); };
-  const deliver = async (result, ctx) => { if (!result.lines) return result; await writePackage(await ctx.stdout(), result.head, result.lines); return {}; };
+  const deliver = async (result, ctx) => { if (!result.lines) return result; try { await writePackage(await ctx.stdout(), result.head, result.lines); } finally { await result.lines.return?.(); } return {}; };
   const user = name => async (input, ctx) => {
     if (!mode()) throw unconfigured();
     if (name === 'session.export') needsStdout(input, ctx);
