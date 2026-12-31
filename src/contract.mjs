@@ -58,7 +58,7 @@ const TURN = {session: string, turn: string, state: {enum: ['working', 'ended']}
 const EVENTS = {
   'session.changed': ['The history of a session changed.', {session: string}],
   'session.turn': ['A turn started or ended.', TURN],
-  'session.turn.output': ['The result of a turn that ended.', {session: string, turn: string, status: string, output: {}, error: string}],
+  'session.turn.output': ['The result of a turn that ended.', {session: string, turn: string, status: string, output: {}, error: string, model: describe(string, 'The model that the turn worked with, where the agent tells it.')}],
   'sessions.changed': ['A session was created, updated or deleted.', {session: string, change: {enum: ['created', 'updated', 'deleted']}}],
 };
 
