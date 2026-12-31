@@ -109,6 +109,8 @@ With `provider.exclusive` a session is either at work through the methods or ope
 
 For the page Account the backend gives `account: {signIn, status(), start(), cancel(), logout()}`. `start()` returns `{url, userCode, expiresAt}`; `signIn` is the same while the sign-in waits, `{error}` after one that failed and `null` otherwise. `models()` gives `[{id, name, description?, efforts, defaultEffort?, isDefault?}]` for `agent.models` and the page Settings; without it the names are typed.
 
+The page Import brings a session of another APP. The persistent process does it (`src/source.mjs`), because the form has no connection to other nodes: it reads the other APP through the lease of the window, so with the rights of the caller, and gives the stream to its own `agent.session.import`; a profile passes it to `account.session.import` with `windowLease`. `sessions.import()` of the backend then gets `lent` and must not keep it, because no window has the session open yet. The end of the call cuts the import.
+
 An account whose provider signs in with a program of its own has `open()` in place of `start()` and `cancel()`. It gives `{command, args, close?()}`, and the form runs it on the terminal of the person.
 
 ### Several accounts
