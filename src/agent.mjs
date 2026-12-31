@@ -50,17 +50,19 @@ async function answerText(output, {call, stdout}) {
  * @param {{call: Function, publish: Function, check(action: object): Promise<boolean>}} options.runtime
  * @param {string} options.self the node ID of this APP
  * @param {import('./config.mjs').ConfigStore} options.config
- * @param {{name: string, title: string, version: string, imagegen?: boolean, exclusive?: boolean}} options.provider imagegen: its sessions can draw when the configuration allows it;
+ * @param {{name: string, title: string, version: string, imagegen?: boolean, exclusive?: boolean, keys?: boolean}} options.provider imagegen: its sessions can draw when the configuration allows it;
+ *   keys: its accounts may sign in with a key;
  *   exclusive: a session is either at work through the methods or open in one window
+ * @param {(what: {provider: object, key: string}) => Promise<object[]>} [options.keyModels] what an account of this provider could choose from, as agent.models
  * @param {(lease: string, folders: string[]) => Promise<string | null>} [options.findFolder] of visit.mjs, for tests
  * @param {(publish: (of: {owner: string | null, lessor: string | null}, name: string, data: object) => void, limits: () => {maxSessionSize: number, maxActiveTurns: number, unboundDays: number}, more: {provider?: object}) => Promise<object>} options.startBackend
  *   provider: that of the configuration;
  *   gives {status(), index, reads: {list, get, history, turn}, sessions, openTerminal?({row, access, lent?, cwd?}), account?: {signIn, status(), start(), cancel(), logout()}, models?(), stop({finish})};
- *   keyModels?(key), reconfigure?(provider): for an APP that can work with another provider;
+ *   reconfigure?(provider): for an APP that can work with another provider;
  *   accounts?: Accounts of accounts.mjs, for an APP with several; `account` is the one in use;
  *   account.signIn: null, or {url, userCode, expiresAt} while a sign-in waits, or {error} after one that failed; finish: the turns end now, because this APP goes on without the account
  */
-export function createAgent({runtime, self, config, provider, startBackend, connectLease: open = connectLease, findFolder, delays = [250, 1000, 5000, 15000], log = m => console.error(m)}) {
+export function createAgent({runtime, self, config, provider, startBackend, keyModels, connectLease: open = connectLease, findFolder, delays = [250, 1000, 5000, 15000], log = m => console.error(m)}) {
   const mcpLease = new McpLease(runtime, self);
   let backend = null, link = null, stopped = false;
   const settings = () => config.get().config;
@@ -459,7 +461,13 @@ export function createAgent({runtime, self, config, provider, startBackend, conn
     pending: async () => { const now = backend && await backend.catch(() => null); return now?.account?.signIn ?? now?.accounts?.pending ?? null; },
     logins: async () => mode() === 'self' ? await (await local()).accounts?.list() ?? null : null,
     addLogin,
-    keyModels: async key => (await local()).keyModels(key),
+    keys: !!provider.keys,
+    /** Nothing is stored: the form asks before it changes the configuration. */
+    async keyModels({key, provider: next}) {
+      const own = next ? config.validate({provider: next}).provider : settings().provider;
+      if (next) await keepProvider({provider: own});
+      return own ? keyModels({provider: own, key}) : [];
+    },
     setLogin: async input => (await several()).settings(input),
     selectLogin: async input => (await several()).select(input),
     dropLogin: async input => (await several()).logout(input),

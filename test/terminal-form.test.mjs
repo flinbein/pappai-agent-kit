@@ -22,7 +22,7 @@ async function world(t, {lent = {}, sessions = [], leases = [], folder = async (
     folder: async x => { w.log.push(['folder', x]); return folder(x); },
     remove: async x => { w.log.push(['remove', x]); w.sessions = w.sessions.filter(r => r.session !== x.session); },
     state: async () => { if (w.stateFails) throw new Error('away'); return structuredClone(w.state); },
-    ...Object.fromEntries(['save', 'interrupt', 'signIn', 'cancelSignIn', 'signOut', 'addLogin', 'selectLogin', 'dropLogin', 'accounts', 'use', 'share', 'unshare', 'shares', 'models', 'nodes', 'folders', 'tools'].map(op => [op, async x => { w.log.push([op, x]); return answers[op]?.(x, w) ?? (['accounts', 'shares', 'models', 'nodes', 'folders', 'tools'].includes(op) ? [] : {}); }])),
+    ...Object.fromEntries(['save', 'interrupt', 'signIn', 'cancelSignIn', 'signOut', 'addLogin', 'selectLogin', 'dropLogin', 'setLogin', 'keyModels', 'accounts', 'use', 'share', 'unshare', 'shares', 'models', 'nodes', 'folders', 'tools'].map(op => [op, async x => { w.log.push([op, x]); return answers[op]?.(x, w) ?? (['accounts', 'shares', 'models', 'keyModels', 'nodes', 'folders', 'tools'].includes(op) ? [] : {}); }])),
     open: async x => { w.log.push(['open', x]); return {command: 'prog', args: [], warnings: [], close: async () => { w.log.push(['close']); }, ...await open(x, w)}; },
   };
   w.shell = openForm(s.renderer, {form: {title: 'Codex', self: 'ME', lent}, api, searchMs: 10, waitMs: 10, pollMs: 10, run: async x => { w.log.push(['run']); await run(x, w); }, onExit: () => { w.exits++; }});
@@ -477,4 +477,83 @@ test('a program of its own signs in where the provider has one', async t => {
   assert.deepEqual(w.of('open'), [{signIn: true}]);
   await w.see('Signed in.');
   w.state.account = {mode: 'self', state: 'login_required'};
+});
+
+// ---- Keys and another provider
+
+const BIG = {width: 90, height: 70}, KEY = 'abc.DEF-0001', OWN = {baseUrl: 'https://api.example.com/v1', name: 'api.example.com'};
+const offered = [{id: 'fast', name: 'Fast', efforts: ['low', 'high'], defaultEffort: 'high'}, {id: 'plain', name: 'plain', efforts: []}, ...Array.from({length: 500}, (_, i) => ({id: `v/model-${i}`, name: `Model ${i}`, efforts: []}))];
+const KEYED = {keys: true, config: {...CONFIG, provider: OWN}, account: {mode: 'self', state: 'ok', service: OWN.name},
+  logins: {accounts: [{account: 'main', label: 'one', key: '…0001', state: 'ok', selected: true, model: 'fast', effort: 'low'}, {account: 'a1', label: 'two', key: '…0002', state: 'expired', model: 'plain'}]}};
+
+test('an APP without an account takes another provider: address, key, model', async t => {
+  const {account: _, ...config} = CONFIG;
+  const w = await world(t, {size: BIG, state: {keys: true, config, account: {mode: null, state: 'unconfigured'}}, answers: {
+    keyModels: ({key}) => { if (key === 'bad') throw new MethodError('invalid_key', 'x does not accept this key'); return offered; },
+    save: ({config}, w) => { w.state.config = config; w.state.version++; return {warnings: []}; },
+    addLogin: (x, w) => { Object.assign(w.state, structuredClone(KEYED)); return {account: 'main', selected: true, state: 'ok'}; }}});
+  await go(w, 'account');
+  await w.press('provider'); await w.see(/what the agent reads goes to this provider/i);
+  await w.fill('key:address', OWN.baseUrl); await w.fill('key:value', 'bad');
+  assert.ok(!(await w.frame()).includes('bad'));
+  await w.press('key:next'); await w.see('does not accept this key');
+  await w.fill('key:value', KEY); await w.press('key:next');
+  await w.see('Model 3'); await w.see(/490 more/);
+  assert.deepEqual([w.of('save'), w.of('addLogin')], [[], []]);
+  await w.fill('key:find', 'model-499'); await w.see('Model 499');
+  await w.fill('key:find', 'fast'); await w.until(() => !w.has('key:model:v/model-499'));
+  await w.press('key:model:fast');
+  await w.press('key:done');
+  await w.see('one …0001');
+  const [{config: saved}] = w.of('save');
+  assert.deepEqual([saved.provider, saved.mcp, w.of('addLogin')], [{baseUrl: OWN.baseUrl}, [], [{key: KEY, model: 'fast'}]]);
+  assert.deepEqual(w.of('keyModels').at(-1), {key: KEY, provider: {baseUrl: OWN.baseUrl}});
+  assert.ok(!(await w.frame()).includes(KEY));
+});
+
+test('leaving the form of a key stores nothing', async t => {
+  const w = await world(t, {size: BIG, state: KEYED, answers: {keyModels: () => offered}});
+  await go(w, 'account');
+  await w.press('key:add'); await w.fill('key:value', KEY); await w.press('key:next'); await w.see('Model 3');
+  await w.press('key:cancel');
+  await w.until(() => w.has('key:add'));
+  assert.deepEqual([w.of('save'), w.of('addLogin'), w.has('login:add')], [[], [], false]);
+  // Nor is it there the next time.
+  await w.press('key:add'); await w.press('key:next');
+  await w.see('Type or paste the key');
+});
+
+test('the accounts with keys show their model, which is changed at once, and a refused key is replaced', async t => {
+  const w = await world(t, {size: BIG, state: structuredClone(KEYED), answers: {models: () => offered, setLogin: ({account, model, effort}, w) => { Object.assign(w.state.logins.accounts.find(a => a.account === account), {model, effort: effort ?? undefined}); return {}; }}});
+  await go(w, 'account');
+  await w.see('at api.example.com'); await w.see('one …0001 — in use'); await w.see('Model: fast · effort low'); await w.see('the key is not accepted any more');
+  await w.press('model:main'); await w.fill('key:find', 'plain'); await w.press('key:model:plain'); await w.press('key:done');
+  await w.see('Model: plain');
+  assert.deepEqual(w.of('setLogin'), [{account: 'main', model: 'plain', effort: null}]);
+  await w.press('replace:a1'); await w.fill('key:value', KEY); await w.press('key:next');
+  await w.until(() => w.of('addLogin').length);
+  assert.deepEqual(w.of('addLogin'), [{account: 'a1', key: KEY}]);
+});
+
+test('a key of OpenAI is added beside a sign-in, without a model', async t => {
+  const w = await world(t, {size: BIG, state: {keys: true, logins: structuredClone(LOGINS)}});
+  await go(w, 'account');
+  assert.ok(w.has('login:add') && !w.has('provider'));
+  await w.press('key:add'); await w.fill('key:value', KEY); await w.fill('key:label', 'api'); await w.press('key:next');
+  await w.until(() => w.of('addLogin').length);
+  assert.deepEqual([w.of('addLogin'), w.of('keyModels')], [[{key: KEY, label: 'api'}], []]);
+});
+
+test('an APP that knows no keys offers none, and images are offered only where there are some', async t => {
+  const w = await world(t, {size: BIG, state: {logins: structuredClone(LOGINS)}});
+  await go(w, 'account');
+  assert.deepEqual([w.has('key:add'), w.has('model:main')], [false, false]);
+  await go(w, 'settings'); await w.until(() => w.has('set:imagegen'));
+  const other = await world(t, {size: BIG, state: structuredClone(KEYED), answers: {models: () => offered}});
+  await go(other, 'settings'); await other.until(() => other.has('set:pappai'));
+  assert.ok(!other.has('set:imagegen'));
+  // So many models are not a list to scroll through.
+  await other.until(() => other.has('set:model')); await other.fill('set:model', 'v/model-7'); await other.key('s', {ctrl: true});
+  await other.until(() => other.of('save').length);
+  assert.deepEqual([other.of('save')[0].config.defaults.model, other.of('save')[0].config.provider], ['v/model-7', OWN]);
 });

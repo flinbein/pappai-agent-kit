@@ -86,7 +86,7 @@ async function app(t, w, id, config, {imagegen = false, exclusive = false, accou
   const store = new ConfigStore(join(mkdtempSync(join(tmpdir(), 'agent-')), 'config.json'), {validate: c => validateConfig(c, {imagegen, provider: other})});
   if (config) await store.set({config});
   const runtime = w.runtime(id), local = [];
-  const agent = createAgent({runtime, self: id, config: store, provider: {name: 'codex', title: 'Codex', version: '1', imagegen, exclusive, accounts: !!accounts}, connectLease: w.connectLease(id), delays: [5],
+  const agent = createAgent({runtime, self: id, config: store, provider: {name: 'codex', title: 'Codex', version: '1', imagegen, exclusive, accounts: !!accounts, keys: other}, keyModels: async x => [x], connectLease: w.connectLease(id), delays: [5],
     // The script of the real one takes the first folder that it can enter.
     findFolder: async (lease, folders) => [...folders, w.homes[lease]].find(f => f && (w.open[lease]?.includes(f) ?? true)) ?? null,
     startBackend: async (publish, limits, {provider}) => { const b = backend(id); b.provider = provider; b.reconfigure = async p => { b.provider = p; b.log.push(['reconfigure', p]); }; b.publish = publish; b.limits = limits; if (accounts) b.accounts = accounts; local.push(b); return b; }, log: () => {}});
@@ -690,4 +690,16 @@ test('a profile of an APP with another provider has no images', async t => {
   assert.deepEqual([account.service, account.state, imagegen], ['api.example.com', 'ok', false]);
   await profile.call('agent.session.create', {lease: 'S'});
   assert.equal(main.local[0].log.at(-1)[1].access.imagegen, false);
+});
+
+test('the form tries a key at an address before anything is stored', async t => {
+  const a = await app(t, workspace(), 'A', null, {accounts: keyed(), other: true}), form = await a.agent.openTerminal('codex.terminal', {}, {call: {from: 'CALLER', lease: null, holder: null, streams: {}}});
+  assert.equal((await form.state()).keys, true);
+  assert.deepEqual(await form.keyModels({key: 'k', provider: {baseUrl: 'https://x.example/'}}), [{key: 'k', provider: {baseUrl: 'https://x.example', name: 'x.example'}}]);
+  await assert.rejects(form.keyModels({key: 'k', provider: {baseUrl: 'x'}}), {code: 'invalid_config', data: {path: '/provider/baseUrl'}});
+  assert.deepEqual([a.store.get().version, await form.keyModels({key: 'k'})], [0, []]);
+  await form.addLogin({key: 'k', model: 'm'});
+  // Something is here now.
+  await assert.rejects(form.keyModels({key: 'k', provider: {baseUrl: 'https://x.example'}}), {code: 'provider_in_use'});
+  await form.setLogin({account: 'main', model: 'n'});
 });

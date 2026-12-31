@@ -5,6 +5,7 @@ import { Draft, placeOf, toConfig, toolMode } from './settings.mjs';
 
 const ICONS = {team: '▣', user: '◉', app: '◆'};
 const FEW = 10; // tools that need no search
+const SHOWN = 12, MANY = 50; // models: of a search, and in a list to choose from
 const TOOLS = [
   {name: 'All tools', value: 'all', hint: 'Also those that the server adds later'},
   {name: 'Only read-only tools', value: 'readOnly', hint: 'Those that the server marks so. They can still read private data.'},
@@ -45,7 +46,7 @@ export async function folderTree(read, value) {
  */
 export function createCenterPages({form, api, run, clean, shell: getShell, onState, pollMs = 2000}) {
   const {title} = form;
-  let state = null, error = null, draft = null, nodes = null, models = null, accounts = null, shares = null, opened = null, typed = '', polling, redrawing, reading = 0, stopped = false;
+  let state = null, error = null, draft = null, nodes = null, models = null, accounts = null, shares = null, opened = null, typed = '', keyForm = null, polling, redrawing, reading = 0, stopped = false;
   const tools = new Map(), find = new Map();
   const shell = () => getShell();
   const nameOf = id => clean(nodes?.find(n => n.id === id)?.name ?? '');
@@ -110,10 +111,11 @@ export function createCenterPages({form, api, run, clean, shell: getShell, onSta
     if (wait(ui, page)) return;
     learnNodes();
     const {account: a, signIn} = state, who = [a.label, a.plan].filter(Boolean).map(clean).join(' · ');
-    const from = a.mode === 'lease' ? ' with the account of another APP' : '';
-    if (a.state === 'ok') ui.callout(page, 'ok', `Signed in${from}${who ? `: ${who}` : ''}`);
-    else if (!a.mode) ui.callout(page, 'warn', `${title} needs an account. Sign in here, or use the account of another ${title} APP.`);
-    else ui.callout(page, a.state === 'login_required' ? 'warn' : 'err', a.state === 'login_required' ? (from ? 'The other APP is not signed in: somebody has to sign in there.' : 'Not signed in.') : a.state === 'expired' ? (from ? 'The sign-in of the other APP has expired: somebody has to sign in there again.' : 'The sign-in has expired: sign in again.')
+    const from = a.mode === 'lease' ? ' with the account of another APP' : '', other = a.service && !from;
+    if (keyForm) { keyPage(ui, page); return; }
+    if (a.state === 'ok') ui.callout(page, 'ok', `Signed in${from}${a.service ? ` at ${clean(a.service)}` : ''}${who ? `: ${who}` : ''}`);
+    else if (!a.mode) ui.callout(page, 'warn', `${title} needs an account. ${state.config.provider ? 'Add a key' : 'Sign in'} here, or use the account of another ${title} APP.`);
+    else ui.callout(page, a.state === 'login_required' ? 'warn' : 'err', a.state === 'login_required' ? (from ? 'The other APP is not signed in: somebody has to sign in there.' : 'Not signed in.') : a.state === 'expired' ? (from ? 'The sign-in of the other APP has expired: somebody has to sign in there again.' : other ? 'The provider does not accept the key any more: replace it, or use another one.' : 'The sign-in has expired: sign in again.')
       : AWAY[a.state] ?? clean(a.hint ?? a.state));
     if (a.problem) ui.callout(page, 'warn', `A permission is missing. ${clean(a.problem)}`);
     if (signIn?.error) { ui.callout(page, 'err', clean(signIn.error)); ui.button(page, {key: 'signIn:dismiss', label: 'Dismiss', marginBottom: 1, onPress: () => void act('', () => api.cancelSignIn())}); }
@@ -128,14 +130,90 @@ export function createCenterPages({form, api, run, clean, shell: getShell, onSta
       ui.button(s, {key: 'signIn:cancel', label: 'Cancel', onPress: () => void act('Cancelling…', () => api.cancelSignIn())});
     } else {
       const row = ui.row(page, {marginBottom: 1});
-      if (!signedIn()) ui.button(row, {key: 'signIn', label: a.mode === 'lease' ? 'Sign in here instead' : 'Sign in', kind: a.mode === 'lease' ? 'normal' : 'primary', onPress: signInHere});
+      const custom = !!state.config.provider;
+      if (state.keys && !signedIn()) {
+        if (!state.logins?.accounts.length) ui.button(row, {key: 'key:add', label: custom ? 'Add a key' : 'Use an API key', kind: custom ? 'primary' : 'normal', onPress: () => openKey({})});
+        if (a.mode !== 'lease' && !state.logins?.accounts.length) ui.button(row, {key: 'provider', label: 'Use another provider', onPress: () => openKey({address: state.config.provider?.baseUrl ?? ''})});
+      }
+      if (custom) { /* it knows no other sign-in */ } else if (!signedIn()) ui.button(row, {key: 'signIn', label: a.mode === 'lease' ? 'Sign in here instead' : 'Sign in', kind: a.mode === 'lease' ? 'normal' : 'primary', onPress: signInHere});
       else if (!state.logins) ui.button(row, {key: 'signOut', label: 'Sign out', kind: 'danger', onPress: signOut});
     }
     if (own() && state.logins && (signedIn() || state.logins.accounts.length)) loginsPage(ui, page);
     if (signedIn()) sharePage(ui, page);
     if (!waits()) usePage(ui, page);
   }
-  const called = a => clean([a.label, a.plan].filter(Boolean).join(' · ') || a.account);
+  const called = a => clean([[a.label, a.key !== a.label ? a.key : ''].filter(Boolean).join(' '), a.plan].filter(Boolean).join(' · ') || a.account);
+
+  // ---- A key and a model
+
+  const closeKey = key => { keyForm = null; show('account', key); };
+  /** address: also of another provider; account: a new key for this one, or with `models` only another model */
+  function openKey(what) { keyForm = {key: '', label: '', find: '', model: null, effort: '', models: null, ...what}; show('account', what.address !== undefined ? 'key:address' : what.models ? 'key:find' : 'key:value'); }
+  function keyPage(ui, page) {
+    const f = keyForm, provider = f.address !== undefined, custom = provider || state.config.provider;
+    if (f.models) { modelPage(ui, page); return; }
+    const s = ui.section(page, provider ? 'Another provider' : f.account ? `A new key for ${f.name}` : 'Add a key');
+    if (provider) {
+      ui.text(s, `It has to offer the Responses API and tools. Every message and what the agent reads goes to this provider. All accounts and sessions of this APP belong to it.`, {fg: theme.dim, wrapMode: 'word', marginBottom: 1});
+      ui.input(s, {key: 'key:address', label: 'Address', value: f.address, placeholder: 'https://api.example.com/v1', hint: 'What stands before /responses', onInput: v => { f.address = v; }});
+    }
+    ui.secret(s, {key: 'key:value', label: custom ? 'Key' : 'API key of OpenAI', value: f.key, hint: custom ? undefined : 'Its turns are paid apart from a subscription', onInput: v => { f.key = v; }});
+    if (!f.account) ui.input(s, {key: 'key:label', label: 'Name', value: f.label, placeholder: 'The end of the key', onInput: v => { f.label = v; }});
+    const row = ui.row(s, {marginBottom: 1});
+    ui.button(row, {key: 'key:next', label: custom && !f.account ? 'Next' : 'Save', kind: 'primary', onPress: async () => {
+      const wrong = (key, message) => { shell().ui.setError(key, message); shell().ui.focusKey(key); };
+      if (provider && !f.address.trim()) { wrong('key:address', 'Type the address'); return; }
+      if (!f.key.trim()) { wrong('key:value', 'Type or paste the key'); return; }
+      if (!custom || f.account) { await finishKey(); return; }
+      let found;
+      try { found = await shell().busy('Asking the provider…', api.keyModels({key: f.key, ...(provider ? {provider: {baseUrl: f.address.trim()}} : {})})); } catch (e) {
+        if (keyForm === f) wrong(e.data?.path?.startsWith('/provider') || ['provider_unreachable', 'responses_api_missing'].includes(e.code) ? (provider ? 'key:address' : 'key:value') : 'key:value', clean(e.message));
+        return;
+      }
+      if (keyForm !== f) return;
+      f.models = found;
+      show('account', 'key:find');
+    }});
+    ui.button(row, {key: 'key:cancel', label: 'Cancel', onPress: () => closeKey('key:add')});
+  }
+  function modelPage(ui, page) {
+    const f = keyForm, s = ui.section(page, f.name ? `The model of ${f.name}` : 'The model of this account', 'For sessions that choose none. Those that chose one keep it, as long as the account has it.');
+    if (!f.models.length) ui.callout(s, 'warn', 'No models are listed. Describe them in `provider.models` of the configuration with agent.config.set.');
+    if (f.models.length > SHOWN) ui.input(s, {key: 'key:find', label: 'Find', value: f.find, placeholder: 'A part of the name', onInput: v => { f.find = v; fill(); }});
+    const place = ui.box(s, {flexDirection: 'column', flexShrink: 0, marginBottom: 1});
+    const fill = () => {
+      const word = f.find.trim().toLowerCase(), found = f.models.filter(m => `${m.id}\n${m.name ?? ''}`.toLowerCase().includes(word));
+      ui.clear(place);
+      for (const m of found.slice(0, SHOWN)) ui.button(place, {key: `key:model:${m.id}`, label: `${m.id === f.model ? '● ' : ''}${clean(m.name && m.name !== m.id ? `${m.name} (${m.id})` : m.id)}`, onPress: () => { f.model = m.id; if (!m.efforts.includes(f.effort)) f.effort = ''; show('account', m.efforts.length ? 'key:effort' : 'key:done'); }});
+      if (found.length > SHOWN) ui.text(place, `${found.length - SHOWN} more: type a part of the name`, {fg: theme.dim});
+      if (!found.length && f.models.length) ui.text(place, 'No model matches.', {fg: theme.dim});
+    };
+    fill();
+    const m = f.models.find(x => x.id === f.model);
+    if (m?.description) ui.text(s, clean(m.description), {fg: theme.dim, wrapMode: 'word', marginBottom: 1});
+    if (m?.efforts.length) ui.dropdown(s, {key: 'key:effort', label: 'Effort', value: f.effort, options: [{name: m.defaultEffort ? `Default (${clean(m.defaultEffort)})` : 'Default', value: ''}, ...m.efforts.map(e => ({name: clean(e), value: e}))], onChange: v => { f.effort = v; }});
+    const row = ui.row(s, {marginBottom: 1});
+    if (m) ui.button(row, {key: 'key:done', label: 'Save', kind: 'primary', onPress: finishKey});
+    if (f.only && !state.config.provider) ui.button(row, {key: 'key:none', label: 'Use the default model', onPress: () => { f.model = null; return finishKey(); }});
+    ui.button(row, {key: 'key:cancel', label: 'Cancel', onPress: () => closeKey('key:add')});
+  }
+  async function finishKey() {
+    const f = keyForm, provider = f.address !== undefined ? {baseUrl: f.address.trim()} : null;
+    const done = await act('Saving…', async () => {
+      if (f.only) return api.setLogin({account: f.account, model: f.model, effort: f.model && f.effort || null});
+      if (provider && provider.baseUrl !== state.config.provider?.baseUrl) await api.save({config: {...state.config, provider}, baseVersion: state.version});
+      return api.addLogin({...(f.account ? {account: f.account} : {}), key: f.key, ...(f.label.trim() ? {label: f.label.trim()} : {}), ...(f.model ? {model: f.model} : {}), ...(f.effort ? {effort: f.effort} : {})});
+    });
+    if (!done || keyForm !== f) return;
+    closeKey(f.only ? `model:${f.account}` : 'key:add');
+    shell().note(done.warnings?.length ? clean(done.warnings.join(' ')) : done.state === 'waiting' ? 'Saved. The new key counts after the running turns.' : 'Saved.', done.warnings?.length ? 'warn' : 'ok');
+  }
+  async function chooseModel(a) {
+    let found;
+    try { found = await shell().busy('Reading the models…', api.models()); } catch (e) { shell().note(e.message, 'err'); return; }
+    openKey({only: true, account: a.account, name: called(a), models: found, model: a.model ?? null, effort: a.effort ?? ''});
+  }
+
   /** The accounts of this APP, of which one is in use. */
   function loginsPage(ui, page) {
     const {accounts: mine, switching} = state.logins, s = ui.section(page, 'Accounts of this APP', 'The sessions stay with this APP and go on with the account that is in use. Its profiles use the same one.');
@@ -150,13 +228,20 @@ export function createCenterPages({form, api, run, clean, shell: getShell, onSta
       if (present) ui.button(row, {key: 'switch:cancel', label: 'Stay', onPress: () => switchTo(present.account)});
     }
     for (const a of mine) {
-      ui.text(s, `${a.selected ? '●' : '○'} ${called(a)}${a.selected ? ' — in use' : ''}${a.state === 'expired' ? ' — the sign-in has expired' : ''}`, {wrapMode: 'word', ...(a.selected ? {fg: theme.accent} : {})});
+      ui.text(s, `${a.selected ? '●' : '○'} ${called(a)}${a.selected ? ' — in use' : ''}${a.state === 'expired' ? a.key ? ' — the key is not accepted any more' : ' — the sign-in has expired' : ''}`, {wrapMode: 'word', ...(a.selected ? {fg: theme.accent} : {})});
+      if (a.model) ui.text(s, `  Model: ${clean(a.model)}${a.effort ? ` · effort ${clean(a.effort)}` : ''}`, {fg: theme.dim, wrapMode: 'word'});
       const row = ui.row(s, {marginBottom: 1});
       if (!a.selected && a.state === 'ok' && switching?.account !== a.account) ui.button(row, {key: `select:${a.account}`, label: 'Use', onPress: () => switchTo(a.account)});
-      if (!a.selected && a.state === 'expired' && !waits()) ui.button(row, {key: `again:${a.account}`, label: 'Sign in again', onPress: () => addLogin({account: a.account})});
+      if (!a.selected && a.state === 'expired' && !a.key && !waits()) ui.button(row, {key: `again:${a.account}`, label: 'Sign in again', onPress: () => addLogin({account: a.account})});
+      if (state.keys && a.key) ui.button(row, {key: `replace:${a.account}`, label: 'Replace the key', ...(a.state === 'expired' ? {kind: 'primary'} : {}), onPress: () => openKey({account: a.account, name: called(a)})});
+      // At OpenAI each account has models of its own, and only those of the one in use are known.
+      if (state.keys && (a.selected || state.config.provider) && signedIn()) ui.button(row, {key: `model:${a.account}`, label: 'Model…', onPress: () => chooseModel(a)});
       ui.button(row, {key: `logout:${a.account}`, label: 'Sign out', kind: 'danger', onPress: () => a.selected ? signOut(a.account) : dropLogin(a)});
     }
-    if (signedIn() && !waits()) ui.button(s, {key: 'login:add', label: 'Add an account', onPress: () => addLogin({})});
+    if (waits()) return;
+    const row = ui.row(s);
+    if (signedIn() && !state.config.provider) ui.button(row, {key: 'login:add', label: 'Add an account', onPress: () => addLogin({})});
+    if (state.keys && mine.length) ui.button(row, {key: 'key:add', label: state.config.provider ? 'Add a key' : 'Add an API key', onPress: () => openKey({})});
   }
   async function switchTo(account, interrupt) {
     const done = await act('Switching…', () => api.selectLogin({account, ...(interrupt ? {interrupt} : {})}));
@@ -331,7 +416,8 @@ export function createCenterPages({form, api, run, clean, shell: getShell, onSta
     }
     const list = models?.list ?? [], other = (value, known) => value && !known.some(o => o.value === value) ? [{name: clean(value), value}] : [];
     const agent = ui.section(page, 'Agent'), row = ui.row(agent);
-    if (list.length) {
+    // Nobody scrolls through hundreds of them.
+    if (list.length && list.length <= MANY) {
       const usual = list.find(m => m.isDefault), known = list.map(m => ({name: clean(m.name ?? m.id), value: m.id, description: clean(m.description ?? '')}));
       ui.dropdown(row, {key: 'set:model', label: 'Model', value: f.model, grow: 2, options: [{name: usual ? `Default (${clean(usual.name ?? usual.id)})` : 'Default', value: ''}, ...known, ...other(f.model, known)], onChange: v => { f.model = v; const m = list.find(x => x.id === v); if (m && f.effort && !m.efforts.includes(f.effort)) f.effort = ''; shell().refresh('set:model'); }});
       const m = list.find(x => x.id === f.model) ?? (f.model ? null : usual), efforts = (m?.efforts ?? []).map(e => ({name: clean(e), value: e}));
@@ -350,7 +436,7 @@ export function createCenterPages({form, api, run, clean, shell: getShell, onSta
     ui.textarea(project, {key: 'set:skills', label: 'More folders with skills', height: 3, hint: 'Whole paths, one per line', value: f.skills, onInput: set('skills')});
 
     const abilities = ui.section(page, 'Abilities', 'They count from the next turn, also in the sessions that exist.');
-    if (f.imagegen !== undefined) ui.checkbox(abilities, {key: 'set:imagegen', label: 'Generate images', detail: 'Uses the limits of the account', value: f.imagegen, onChange: set('imagegen')});
+    if (f.imagegen !== undefined && !state.account.service) ui.checkbox(abilities, {key: 'set:imagegen', label: 'Generate images', detail: 'Uses the limits of the account', value: f.imagegen, onChange: set('imagegen')});
     ui.checkbox(abilities, {key: 'set:pappai', label: 'Give the agent the pappai tools', detail: 'Only with the permissions of its session', value: f.pappai, onChange: set('pappai')});
     ui.checkbox(abilities, {key: 'set:strict', label: 'Do not start when a connection fails', detail: 'Otherwise the session starts without it', value: f.strict, onChange: set('strict')});
   }

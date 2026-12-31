@@ -19,7 +19,7 @@ export function toConfig(config, f) {
   const text = Object.fromEntries(['model', 'effort', 'instructions', 'cwd'].flatMap(k => f[k].trim() ? [[k, k === 'instructions' ? f[k] : f[k].trim()]] : []));
   const limits = Object.fromEntries([['maxSessionSize', f.maxSessionSize.trim()], ...['maxActiveTurns', 'unboundDays'].map(k => [k, number(f[k].trim())])].filter(([, v]) => v !== ''));
   return {
-    ...(config.account === undefined ? {} : {account: config.account}), mcp: f.mcp, pappai: f.pappai, ...(f.imagegen === undefined ? {} : {imagegen: f.imagegen}),
+    ...(config.account === undefined ? {} : {account: config.account}), mcp: f.mcp, pappai: f.pappai, ...(f.imagegen === undefined ? {} : {imagegen: f.imagegen}), ...(config.provider ? {provider: config.provider} : {}),
     defaults: {...text, skills: lines(f.skills), strict: f.strict, project: {instructions: f.projectInstructions, skills: f.projectSkills}},
     // Before the first sign-in they are only kept.
     ...(config.account === 'self' ? {limits} : config.account === undefined && config.limits ? {limits: config.limits} : {}),

@@ -8,7 +8,7 @@ import { readLines } from './lines.mjs';
 import { MethodError } from './runtime.mjs';
 
 /** What a form may ask, besides open and close. */
-const REQUESTS = ['list', 'leases', 'folder', 'remove', 'interrupt', 'state', 'save', 'signIn', 'cancelSignIn', 'signOut', 'addLogin', 'selectLogin', 'dropLogin', 'accounts', 'use', 'share', 'unshare', 'shares', 'models', 'nodes', 'folders', 'tools'];
+const REQUESTS = ['list', 'leases', 'folder', 'remove', 'interrupt', 'state', 'save', 'signIn', 'cancelSignIn', 'signOut', 'addLogin', 'selectLogin', 'dropLogin', 'setLogin', 'keyModels', 'accounts', 'use', 'share', 'unshare', 'shares', 'models', 'nodes', 'folders', 'tools'];
 export const TERMINAL_SOCKET = '/tmp/pappai-agent.sock';
 
 const failure = (e, log) => {
