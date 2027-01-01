@@ -145,3 +145,11 @@ test('what one APP writes another one reads, and the reason of the one that stop
   await assert.rejects(going, {code: 'closed'});
   assert.deepEqual(seen.sort(), ['read', 'take']);
 });
+
+test('both programs of a move end with it', async () => {
+  const children = [], stay = (...x) => { const c = program('setInterval(() => {}, 1000)')(...x); children.push(c); return c; }, abort = new AbortController();
+  setTimeout(() => abort.abort(), 100);
+  await assert.rejects(carry({signal: abort.signal, read: (stdout, signal) => callStreams(null, 'A', 'm', {}, {stdout, signal}, stay), take: (stdin, signal) => callStreams(null, 'B', 'm', {}, {stdin, signal}, stay)}), {code: 'closed'});
+  for (let i = 0; i < 100 && children.some(c => c.exitCode === null && c.signalCode === null); i++) await new Promise(r => setTimeout(r, 20));
+  assert.ok(children.length === 2 && children.every(c => c.exitCode !== null || c.signalCode !== null));
+});

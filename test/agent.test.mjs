@@ -778,6 +778,17 @@ test('a session is described, exported and imported with a lease of the caller',
   assert.equal(b.taken.length, 1);
 });
 
+test('an import whose caller has gone leaves no session', async t => {
+  const w = workspace(), a = await app(t, w, 'MAIN', {account: 'self'}, {transfer: travels});
+  w.lease('L', 'CALLER', ['MAIN']);
+  const {session} = await a.call('agent.session.create', {lease: 'L'}), text = (await give(a, {session, format: 'history'})).text(), b = a.local[0], stop = new AbortController(), own = b.sessions.import;
+  let made;
+  b.sessions.import = async what => { const result = await own(what); made = result.session; stop.abort(); return result; };
+  await assert.rejects(a.call('agent.session.import', {lease: 'L'}, {streams: {stdin: true}}, {signal: stop.signal, stdin: async () => Readable.from([Buffer.from(text)])}), {code: 'pappai.cancelled'});
+  assert.ok(made);
+  assert.deepEqual([b.index.get(made) ?? null, !!b.index.get(session)], [null, true]);
+});
+
 test('a session is exported only at rest, and also while its lease is suspended', async t => {
   const w = workspace(), a = await app(t, w, 'MAIN', {account: 'self'}, {transfer: travels, exclusive: true});
   w.lease('L', 'CALLER', ['MAIN']);

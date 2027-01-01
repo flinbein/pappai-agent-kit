@@ -319,7 +319,13 @@ export function createAgent({runtime, self, config, provider, startBackend, keyM
       const {head, lines} = await readPackage(await stream(), {limit: limits().maxSessionSize});
       try {
         if (!transfer.formats().takes.includes(head.format)) throw noFormat(head.format, transfer.formats().takes);
-        return {...await sessions.import({owner, lessor, lease, ...(lent ? {lent} : {}), title: what.title ?? head.title, settings: sessionSettings(defaults, what.settings), access, strict, head, lines, signal}), format: head.format};
+        const made = await sessions.import({owner, lessor, lease, ...(lent ? {lent} : {}), title: what.title ?? head.title, settings: sessionSettings(defaults, what.settings), access, strict, head, lines, signal});
+        if (signal?.aborted) {
+          // Nobody would learn its ID.
+          await sessions.delete(index.get(made.session));
+          throw new MethodError('pappai.cancelled', 'The caller has gone');
+        }
+        return {...made, format: head.format};
       } finally { await lines.return(); }
     }
     if (name === 'session.list') return reads.list({...rest, callers, ...(direct ? {} : {owner})});
