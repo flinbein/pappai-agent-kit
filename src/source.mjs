@@ -1,8 +1,7 @@
 // What the form of a terminal method asks about the sessions of other APPs: who has some, what one of them would bring, and
 // the import itself. All of it is read with the permissions of the caller, so the form shows nothing that they may not see.
-import { PassThrough } from 'node:stream';
 import { MethodError } from './runtime.mjs';
-import { callStreams as startCall, HISTORY } from './transfer.mjs';
+import { callStreams as startCall, carry, HISTORY } from './transfer.mjs';
 
 const KNOWN = {openai: 'OpenAI', anthropic: 'Anthropic'};
 /** Whom a format belongs to: `codex/openai`, `codex/api.example.com/v1`. */
@@ -78,19 +77,11 @@ export function createSources({self, lent, connect, nodes, status, place, take, 
     async importSession({node, session, format, cwd, instructions}, {signal} = {}) {
       // It also tells whether the session can be read now, before anything is made here.
       const {method} = await asCaller(call => read(call, node, 'export', {session}));
-      const lease = await place(cwd), stop = new AbortController(), stream = new PassThrough();
-      const reading = callStreams(lent, node, method, {session, format}, {stdout: stream, signal: AbortSignal.any([stop.signal, ...(signal ? [signal] : [])])}).then(() => null, e => e);
-      // A refusal may come before a byte does.
-      void reading.then(e => { if (e) stream.end(); });
-      try {
-        const {session: made, warnings} = await take({stream, lease, settings: {cwd, ...(instructions?.trim() ? {instructions} : {})}}, signal);
-        return {session: made, ...(warnings ? {warnings} : {})};
-      } catch (e) {
-        // What arrived is not whole because the other APP stopped: its reason is the one to tell.
-        const why = e.code === 'invalid_package' ? await reading : null;
-        // `closed` is only this end.
-        throw why && why.code !== 'closed' ? new MethodError(why.code ?? 'internal', why.message, why.data) : e;
-      } finally { stop.abort(); }
+      const lease = await place(cwd);
+      const {session: made, warnings} = await carry({signal,
+        read: (stdout, signal) => callStreams(lent, node, method, {session, format}, {stdout, signal}),
+        take: stream => take({stream, lease, settings: {cwd, ...(instructions?.trim() ? {instructions} : {})}}, signal)});
+      return {session: made, ...(warnings ? {warnings} : {})};
     },
   };
 }

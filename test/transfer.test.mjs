@@ -2,7 +2,8 @@ import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { PassThrough, Readable, Writable } from 'node:stream';
 import test from 'node:test';
-import { asHistory, callStreams, chooseFormat, closing, fileLines, readPackage, writePackage } from '../src/transfer.mjs';
+import { MethodError } from '../src/runtime.mjs';
+import { asHistory, callStreams, carry, chooseFormat, closing, fileLines, readPackage, writePackage } from '../src/transfer.mjs';
 
 const HEAD = {v: 1, format: 'history', agent: 'codex', title: 'T', turns: 1};
 const text = (...lines) => Readable.from([Buffer.from(lines.map(l => (typeof l === 'string' ? l : JSON.stringify(l)) + '\n').join(''))]);
@@ -118,4 +119,29 @@ test('a history that an import would refuse does not leave', async () => {
 test('the lines of a file are counted', async () => {
   assert.deepEqual(await all(fileLines(from([{a: 1}, {b: 2}]), 100)), ['{"a":1}\n', '{"b":2}\n']);
   await assert.rejects(all(fileLines(from([{a: 'x'.repeat(60)}, {b: 'x'.repeat(60)}]), 100)), {code: 'agent.session_too_large'});
+});
+
+test('an APP calls as itself without a lease', async () => {
+  const count = (_, args) => spawn(process.execPath, ['-e', 'console.log(JSON.stringify(process.argv.slice(1)))', '--', ...args]);
+  assert.deepEqual(await callStreams(null, 'N', 'm', {a: 1}, {}, count), ['call', 'N', 'm', '{"a":1}']);
+});
+
+test('what one APP writes another one reads, and the reason of the one that stopped is told', async () => {
+  const failure = (code, message = code) => new MethodError(code, message), all = async stream => { let s = ''; for await (const c of stream) s += c; return s; };
+  assert.equal(await carry({read: async out => { out.end('whole'); }, take: all}), 'whole');
+  // The source stops in the middle.
+  const cut = async stream => { await all(stream); throw failure('invalid_package'); };
+  await assert.rejects(carry({read: async out => { out.write('ha'); throw failure('agent.busy', 'it works'); }, take: cut}), {code: 'agent.busy', message: 'it works'});
+  // The source is fine, or only ended with this end.
+  await assert.rejects(carry({read: async out => { out.end('x'); }, take: cut}), {code: 'invalid_package'});
+  await assert.rejects(carry({read: async out => { out.end('x'); throw failure('closed'); }, take: cut}), {code: 'invalid_package'});
+  // A refusal of the one that takes ends the reading.
+  let stopped;
+  await assert.rejects(carry({read: (_, signal) => new Promise(r => signal.addEventListener('abort', () => { stopped = true; r(); })), take: async () => { throw failure('agent.busy'); }}), {code: 'agent.busy'});
+  assert.ok(stopped);
+  const abort = new AbortController(), seen = [];
+  const going = carry({read: (_, signal) => new Promise(r => signal.addEventListener('abort', () => { seen.push('read'); r(); })), take: (_, signal) => new Promise((_, no) => signal.addEventListener('abort', () => { seen.push('take'); no(failure('closed')); })), signal: abort.signal});
+  abort.abort();
+  await assert.rejects(going, {code: 'closed'});
+  assert.deepEqual(seen.sort(), ['read', 'take']);
 });

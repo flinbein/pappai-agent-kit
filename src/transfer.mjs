@@ -2,6 +2,7 @@
 // comes from whoever calls the import, so nobody trusts what is in it.
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
+import { PassThrough } from 'node:stream';
 import { finished, pipeline } from 'node:stream/promises';
 import { MethodError, OperationError } from './runtime.mjs';
 
@@ -122,11 +123,11 @@ export const chooseFormat = (gives, takes) => gives.find(f => takes.includes(f))
 
 const textOf = async stream => { const parts = []; for await (const p of stream) parts.push(p); return Buffer.concat(parts).toString(); };
 /**
- * A call through a lease with the streams of another call: what a profile passes on does not fit into a line of the protocol.
+ * A call through a lease, or as this APP without one, with the streams of another call: what a profile passes on does not fit into a line of the protocol.
  * Returns the result; a refusal is an OperationError.
  */
 export async function callStreams(lease, node, method, input, {stdin, stdout, signal}, start = spawn) {
-  const child = start('pappai', ['--as', lease, 'call', node, method, JSON.stringify(input), ...(stdin ? ['--stdin'] : []), ...(stdout ? ['--stdout'] : [])], {stdio: ['pipe', 'pipe', 'pipe']});
+  const child = start('pappai', [...(lease === null ? [] : ['--as', lease]), 'call', node, method, JSON.stringify(input), ...(stdin ? ['--stdin'] : []), ...(stdout ? ['--stdout'] : [])], {stdio: ['pipe', 'pipe', 'pipe']});
   const stop = () => child.kill();
   signal?.addEventListener('abort', stop, {once: true});
   if (signal?.aborted) stop();
@@ -140,4 +141,22 @@ export async function callStreams(lease, node, method, input, {stdin, stdout, si
     try { error = JSON.parse(failure.trim().split('\n').at(-1)); } catch { /* no answer of pappai */ }
     throw new OperationError(typeof error?.code === 'string' ? error : {code: 'closed', message: 'The call has ended'});
   } finally { signal?.removeEventListener('abort', stop); }
+}
+
+/**
+ * Leads a session from one APP to another and returns what the second one answers. Both end with the signal.
+ * @template T
+ * @param {{read(stdout: PassThrough, signal: AbortSignal): Promise<any>, take(stdin: PassThrough, signal: AbortSignal): Promise<T>, signal?: AbortSignal}} options
+ */
+export async function carry({read, take, signal}) {
+  const stop = new AbortController(), both = AbortSignal.any([stop.signal, ...(signal ? [signal] : [])]), stream = new PassThrough();
+  const reading = read(stream, both).then(() => null, e => e);
+  // A refusal may come before a byte does.
+  void reading.then(e => { if (e) stream.end(); });
+  try { return await take(stream, both); } catch (e) {
+    // What arrived is not whole because the other APP stopped: its reason is the one to tell.
+    const why = e.code === 'invalid_package' ? await reading : null;
+    // `closed` is only this end.
+    throw why && why.code !== 'closed' ? new MethodError(why.code ?? 'internal', why.message, why.data) : e;
+  } finally { stop.abort(); }
 }
